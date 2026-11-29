@@ -318,34 +318,27 @@ fn mirror_range(dst: u64, count: u32, step: u64) {
         }
         return;
     }
+    let avail = heap.desc.count.saturating_sub(first).min(count);
+    let mirror_all = |host: &host::HostHeap| {
+        let slots = || (0..avail).map(|i| (first + i, dst + u64::from(i) * step));
+        host.refresh_guest_addresses(slots());
+        for (index, handle) in slots() {
+            host.mirror(index, handle, false);
+        }
+    };
     if let Some(host) = heap.host.get() {
         if let Some(host) = host {
-            for i in 0..count {
-                let index = first + i;
-                if index >= heap.desc.count {
-                    break;
-                }
-                host.mirror(index, dst + u64::from(i) * step, false);
-            }
+            mirror_all(host);
         }
         return;
     }
     let mut pending = heap.pending.lock().unwrap_or_else(|e| e.into_inner());
     match heap.host.get() {
-        None => {
-            let avail = heap.desc.count.saturating_sub(first).min(count);
-            pending.extend(first..first + avail);
-        }
+        None => pending.extend(first..first + avail),
         Some(host) => {
             drop(pending);
             if let Some(host) = host {
-                for i in 0..count {
-                    let index = first + i;
-                    if index >= heap.desc.count {
-                        break;
-                    }
-                    host.mirror(index, dst + u64::from(i) * step, false);
-                }
+                mirror_all(host);
             }
         }
     }
@@ -2084,8 +2077,8 @@ mod tests {
         };
         assert!(!memory.is_null());
         let mut object: This = std::ptr::null();
-        let desc = HeapDesc { kind: VIEWS_KIND, count: 4, flags: SHADER_VISIBLE, nodes: 0 };
-        let placement = Placement { address: memory as u64, size: 4 * 32 };
+        let desc = HeapDesc { kind: VIEWS_KIND, count: 5, flags: SHADER_VISIBLE, nodes: 0 };
+        let placement = Placement { address: memory as u64, size: 5 * 32 };
         assert_eq!(create(desc, placement, &mut object), S_OK);
         let title = heap(object);
         let Some(host) = title.host() else {
@@ -2120,6 +2113,8 @@ mod tests {
         assert_eq!(read(3), 0);
         sync_heaps();
         assert_eq!(read(3), address);
+        copy_simple(std::ptr::null(), 2, third, first, VIEWS_KIND);
+        assert_eq!((read(3), read(4)), (address, address));
         record(first, View::Constant(0, 0));
         assert_eq!((read(1), read(2)), (0, address));
         assert_eq!(host.guest_addresses(title).unwrap().0, gpu);
