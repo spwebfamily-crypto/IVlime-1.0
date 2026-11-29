@@ -674,6 +674,52 @@ fn v_med3_f32_matches_rdna2_with_nan() {
     });
 }
 
+/// The short forms used on every host for constant operands (`max_min` and
+/// `med3`: bounds other than zeros, a ReLU, a saturate) give the console's
+/// results bit for bit, signed zeros, NaNs and infinities included.
+#[test]
+fn constant_max_and_med3_short_forms_match_rdna2() {
+    use std::cmp::Ordering;
+    // The console's order: -0 below +0; a NaN is skipped.
+    let order = |x: f32, y: f32| x.total_cmp(&y);
+    let max = |x: f32, y: f32| match (x.is_nan(), y.is_nan()) {
+        (true, _) => y,
+        (_, true) => x,
+        _ => if order(x, y) == Ordering::Less { y } else { x },
+    };
+    let med3 = |x: f32, y: f32, z: f32| {
+        let mut v: Vec<f32> = [x, y, z].into_iter().filter(|f| !f.is_nan()).collect();
+        v.sort_by(|a, b| order(*a, *b));
+        match v.len() {
+            3 => v[1],
+            0 => f32::NAN,
+            _ => v[0],
+        }
+    };
+    // Inline constants: 128 is 0 (+0.0), 240 is 0.5, 242 is 1.0, 243 is -1.0.
+    let bodies: [(&str, Vec<u32>, f32, f32); 6] = [
+        ("med3 x 0 1", vop3(0x157, 0, vgpr(1), 128, 242).to_vec(), 0.0, 1.0),
+        ("med3 1 x 0", vop3(0x157, 0, 242, vgpr(1), 128).to_vec(), 0.0, 1.0),
+        ("med3 x 0.5 1", vop3(0x157, 0, vgpr(1), 240, 242).to_vec(), 0.5, 1.0),
+        ("med3 x -1 1", vop3(0x157, 0, vgpr(1), 243, 242).to_vec(), -1.0, 1.0),
+        ("max x 0", vop3(0x110, 0, vgpr(1), 128, 0).to_vec(), 0.0, f32::NAN),
+        ("max x 1", vop3(0x110, 0, vgpr(1), 242, 0).to_vec(), 1.0, f32::NAN),
+    ];
+    let numbers = [0.0f32, -0.0, 0.25, 1.0, 2.0, -1.0, -0.5, 3e38, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+    let cases: Vec<[u32; 4]> = numbers.iter().map(|x| [x.to_bits(), 0, 0, 0]).collect();
+    for (name, body, k1, k2) in bodies {
+        lower::TEST_RDNA.set(Some(0));
+        let shader = build_valu_cs(&body);
+        lower::TEST_RDNA.set(None);
+        run_cases(&shader, &cases, |backend, _, inp, got| {
+            let x = f32::from_bits(inp[0]);
+            let want = if k2.is_nan() { max(x, k1) } else { med3(x, k1, k2) };
+            let same = got == want.to_bits() || f32::from_bits(got).is_nan() && want.is_nan();
+            assert!(same, "{backend}: {name} of {x:?} = {:?} ({got:#x}), want {want:?} ({:#x})", f32::from_bits(got), want.to_bits());
+        });
+    }
+}
+
 /// RDNA2 orders -0 below +0 in its maximums and minimums; DXIL's FMax and
 /// FMin compare and select, which can give either zero.
 #[test]
@@ -2075,7 +2121,13 @@ fn rdna_forms_give_what_the_spelled_out_ones_give() {
             run_cases_on(&shader, &cases, &[("hardware", false)], |_, _, _, r| all.push(r));
             got.push(all);
         }
-        assert_ne!(written[0], written[1], "{name}: written alike");
+        // Between two bounds that are not zeros the short form is exact on
+        // every host, so both are written alike.
+        if name == "med3 1 -1" {
+            assert_eq!(written[0], written[1], "{name}: written apart");
+        } else {
+            assert_ne!(written[0], written[1], "{name}: written alike");
+        }
         for (case, (&was, &is)) in cases.iter().zip(got[0].iter().zip(&got[1])) {
             let (x, y) = (f32::from_bits(was), f32::from_bits(is));
             let same = was == is || x.is_nan() && y.is_nan() || !exact && x == 0.0 && y == 0.0;

@@ -603,7 +603,24 @@ pub(super) fn loop_branches(p: &Program, st: &Structured) -> HashSet<usize> {
 /// Whether accesses outside a program's own shared memory are done as the console does them
 /// (reads give 0, writes are dropped; `VICTORY_LDS_BOUNDS=0`: taken as inside, as before).
 fn lds_bounds() -> bool {
-    !std::env::var("VICTORY_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0")
+    // Read once: this is asked of every LDS instruction translated.
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("VICTORY_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Whether samples outside pixel shaders take their level of detail from the lanes of their
+/// quad, as the console's do (`VICTORY_CS_DERIVATIVES=0`: level 0, a bias the level, as
+/// before). Read once.
+fn cs_derivatives_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CS_DERIVATIVES").is_none_or(|v| v != "0"))
+}
+
+/// A compute program's sample whose level of detail the hardware works out from the
+/// coordinates of the lane's quad ([`Lower::quad_derivatives`]).
+fn implicit_derivatives(name: &str) -> bool {
+    cs_derivatives_on()
+        && matches!(name, "image_sample" | "image_sample_o" | "image_sample_cl" | "image_sample_b" | "image_sample_b_cl")
 }
 
 /// Whether a refusal is of code that needs every lane of the wave where it stands (two host
@@ -1758,6 +1775,8 @@ impl<'a> Lower<'a> {
             // Code reading other lanes needs the console's wave size and
             // lane order; so do lane masks read as numbers, and LDS shared
             // within one wave, where the console compiler leaves out barriers.
+            // (a sample whose level comes from its quad's lanes: `quad_derivatives`)
+            let derivatives = insts().any(|i| implicit_derivatives(i.name()));
             console_lanes = insts().any(|i| {
                 let n = i.name();
                 n.starts_with("ds_swizzle")
@@ -1770,6 +1789,10 @@ impl<'a> Lower<'a> {
             }) || lane_constant_masks(x.st)
                 // (a branch the wave takes together asks the wave)
                 || !x.st.wide.is_empty();
+            // Only for those: quads never cross a 32-lane half, so such a program runs in
+            // halves of 32 (below), its LDS treated as it was without them.
+            let derivatives_only = derivatives && !console_lanes;
+            console_lanes |= derivatives;
             let mut wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
             let one_wave = group <= wave;
@@ -1791,7 +1814,10 @@ impl<'a> Lower<'a> {
                         || reads_mask_as_data(x.st, i)
                 }) || lane_constant_masks(x.st)
                     || !x.st.wide.is_empty();
-                if !crosses && (s.lds_dwords == 0 || group <= 32) {
+                // (A program here for its samples alone, one these halves did not reach
+                // before them: its LDS as it was then.)
+                let as_before = derivatives_only && !(one_wave && s.lds_dwords > 0);
+                if !crosses && (s.lds_dwords == 0 || group <= 32 || as_before) {
                     wave = 32;
                 } else {
                     // (Groups of several console waves too: each console wave is two host
@@ -4139,11 +4165,22 @@ impl<'a> Lower<'a> {
     /// The hardware's maximum (`max`) or minimum of two floats: as DXIL's
     /// FMax/FMin, but -0 orders below +0 (RDNA2 ISA, `v_max_f32`), where
     /// the compare and select DXIL specifies gives either zero.
+    ///
+    /// Exact on any host without the fix-up: against a constant other than
+    /// a zero (the two are never both zeros), and a maximum against +0 (a
+    /// ReLU) once a -0 result is made +0 (of two zeros the maximum is +0).
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
         if host_rdna() & super::rdna::MAX_MIN != 0 {
             return r;
+        }
+        let k = [a, b].map(|x| self.s.m.float_k(x));
+        if k.iter().any(|x| x.is_some_and(|x| x != 0.0)) {
+            return r;
+        }
+        if max && k.iter().any(|x| x.is_some_and(|x| x.to_bits() == 0)) {
+            return self.positive_zero(r);
         }
         let (ia, ib) = (self.as_int(a), self.as_int(b));
         let either = self.s.m.bin(c, Bin::Or, ia, ib);
@@ -4273,28 +4310,46 @@ impl<'a> Lower<'a> {
         self.s.m.cmp(c, pred::IUGT, abs, inf)
     }
 
+    /// `r` with a -0 made +0 (integer compare: no driver folds it away).
+    fn positive_zero(&mut self, r: V) -> V {
+        let c = self.cur;
+        let bits = self.as_int(r);
+        let negative_zero = self.s.m.i32(0x8000_0000);
+        let is = self.s.m.cmp(c, pred::EQ, bits, negative_zero);
+        let zero = self.s.m.f32(0);
+        self.s.m.select(c, is, zero, r)
+    }
+
     /// The median of three. With a NaN among them the hardware gives the
     /// minimum of the three instead (the host's minimum skips NaNs, so that
     /// is the smallest number among them).
     fn med3(&mut self, a: V, b: V, third: V) -> V {
         let c = self.cur;
-        // Between two constants in order: the lower one for a NaN either way.
-        if host_rdna() & super::rdna::MED3 != 0 {
-            let k = [a, b, third].map(|x| self.s.m.float_k(x));
-            let ordered = match k {
-                [None, Some(x), Some(y)] => Some((a, b, third, x, y)),
-                [Some(x), None, Some(y)] => Some((b, a, third, x, y)),
-                [Some(x), Some(y), None] => Some((third, a, b, x, y)),
-                _ => None,
-            };
-            if let Some((v, p, q, x, y)) = ordered
-                && !x.is_nan()
-                && !y.is_nan()
-                && x != y
-            {
-                let (low, high) = if x < y { (p, q) } else { (q, p) };
+        // Between two constants in order, a minimum of a maximum: the lower
+        // one for a NaN either way. On any host when neither bound is a zero
+        // (the DXIL maximum's choice between two zeros never comes up), and
+        // with a +0 lower bound and a positive upper one (a saturate, `clamp
+        // (x, 0, 1)`) once a -0 is made +0: every zero result is +0 there.
+        // Other zero bounds only on the console's kind of card.
+        let rdna = host_rdna() & super::rdna::MED3 != 0;
+        let k = [a, b, third].map(|x| self.s.m.float_k(x));
+        let ordered = match k {
+            [None, Some(x), Some(y)] => Some((a, b, third, x, y)),
+            [Some(x), None, Some(y)] => Some((b, a, third, x, y)),
+            [Some(x), Some(y), None] => Some((third, a, b, x, y)),
+            _ => None,
+        };
+        if let Some((v, p, q, x, y)) = ordered
+            && !x.is_nan()
+            && !y.is_nan()
+            && x != y
+        {
+            let (low, high, lo, hi) = if x < y { (p, q, x, y) } else { (q, p, y, x) };
+            let saturate = lo.to_bits() == 0 && hi > 0.0;
+            if rdna || (lo != 0.0 && hi != 0.0) || saturate {
                 let t = self.binary(35, v, low);
-                return self.binary(36, t, high);
+                let r = self.binary(36, t, high);
+                return if !rdna && saturate { self.positive_zero(r) } else { r };
             }
         }
         let lo = self.binary(36, a, b);
@@ -5486,6 +5541,53 @@ impl<'a> Lower<'a> {
         (self.s.m.select(c, any, at, first), any)
     }
 
+    /// The console's derivatives of the float values `vs` in a compute program, as its
+    /// samples take them: differences across the lane's quad (lanes 4k..4k+3 in the
+    /// console's order, which the host lanes have here: `console_lanes`), x from lane 4k to
+    /// 4k+1 and y from 4k to 4k+2, one pair per quad as the hardware's level of detail is
+    /// one per quad. Zero where one of those three lanes is not running (the sample then
+    /// reads level 0, as it did before these were made). `None` where this program cannot
+    /// read other lanes.
+    fn quad_derivatives(&mut self, vs: &[V]) -> Option<Vec<(V, V)>> {
+        if !self.console_lanes || self.s.threads.is_none() || self.s.mesh.is_some() {
+            return None;
+        }
+        self.cross_lane(true).ok()?;
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let lane = self.lane_index();
+        let not3 = self.s.m.i32(!3);
+        let base = self.s.m.bin(c, Bin::And, lane, not3);
+        let (one, two) = (self.s.m.i32(1), self.s.m.i32(2));
+        let right = self.s.m.bin(c, Bin::Or, base, one);
+        let below = self.s.m.bin(c, Bin::Or, base, two);
+        // Whether lanes 4k, 4k+1 and 4k+2 all run here: their bits in the wave's ballot.
+        let yes = self.s.m.bool(true);
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+        let ballot = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
+        let (lo, hi) = (self.s.m.extract(c, ballot, 0), self.s.m.extract(c, ballot, 1));
+        let (k31, k32, seven) = (self.s.m.i32(31), self.s.m.i32(32), self.s.m.i32(7));
+        let upper = self.s.m.cmp(c, pred::IUGE, base, k32);
+        let word = self.s.m.select(c, upper, hi, lo);
+        let bit = self.s.m.bin(c, Bin::And, base, k31);
+        let bits = self.s.m.bin(c, Bin::LShr, word, bit);
+        let bits = self.s.m.bin(c, Bin::And, bits, seven);
+        let running = self.s.m.cmp(c, pred::EQ, bits, seven);
+        let zero = self.s.m.f32(0);
+        let mut out = Vec::with_capacity(vs.len());
+        for &v in vs {
+            let x = self.as_int(v);
+            let [at, r, b] = [base, right, below].map(|l| self.read_lane(x, l));
+            let [at, r, b] = [at, r, b].map(|y| self.as_float(y));
+            let dx = self.s.m.bin(c, Bin::Sub, r, at);
+            let dy = self.s.m.bin(c, Bin::Sub, b, at);
+            let dx = self.s.m.select(c, running, dx, zero);
+            let dy = self.s.m.select(c, running, dy, zero);
+            out.push((dx, dy));
+        }
+        Some(out)
+    }
+
     fn read_lane(&mut self, x: V, lane: V) -> V {
         self.s.op(
             self.cur,
@@ -5542,7 +5644,8 @@ impl<'a> Lower<'a> {
         data: &[Operand],
         elements: &[(u32, u32)],
     ) -> Option<(V, Vec<(u32, u32)>)> {
-        if std::env::var("VICTORY_LDS_FIRST_INIT").is_ok_and(|v| v.trim() == "0") {
+        static AS_BEFORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *AS_BEFORE.get_or_init(|| std::env::var("VICTORY_LDS_FIRST_INIT").is_ok_and(|v| v.trim() == "0")) {
             return None;
         }
         let StageIo::Cs(cs) = self.x.native.io else { return None };
@@ -12072,14 +12175,29 @@ impl<'a> Lower<'a> {
                 // incompatible with the shader stage": 730 compute programs,
                 // among them the G-buffer resolves and the sky), and what a
                 // driver does with it is its own affair.
-                // shortcut: such a sample reads level 0 (a bias: that
-                // level). The console takes derivatives from neighbouring
-                // lanes there; compute them from the lanes if a resolve
-                // shows the wrong mip.
+                // The console takes the derivatives from the lanes of the
+                // quad there: so do compute programs here, through
+                // explicit gradients (`quad_derivatives`). Elsewhere (and
+                // with `VICTORY_CS_DERIVATIVES=0`) the sample reads level 0.
                 60 if !self.s.pixel => {
                     args.extend(&os);
-                    args.push(self.s.m.f32(0));
-                    call_sample(self, "sampleLevel.f32", 62, &args, &mut gathered)
+                    let n = spatial.min(3);
+                    match (n > 0 && implicit_derivatives(name)).then(|| self.quad_derivatives(&cs[..n])).flatten() {
+                        Some(d) => {
+                            let mut g = vec![fu; 6];
+                            for (k, &(dx, dy)) in d.iter().enumerate() {
+                                g[k] = dx;
+                                g[3 + k] = dy;
+                            }
+                            args.extend(g);
+                            args.push(clamp);
+                            call_sample(self, "sampleGrad.f32", 63, &args, &mut gathered)
+                        }
+                        None => {
+                            args.push(self.s.m.f32(0));
+                            call_sample(self, "sampleLevel.f32", 62, &args, &mut gathered)
+                        }
+                    }
                 }
                 60 => {
                     if offset_word {
@@ -12123,9 +12241,27 @@ impl<'a> Lower<'a> {
                         args.extend([bias, clamp]);
                         call_sample(self, "sampleBias.f32", 61, &args, &mut gathered)
                     } else {
-                        // As above: the bias is the level.
-                        args.push(bias);
-                        call_sample(self, "sampleLevel.f32", 62, &args, &mut gathered)
+                        // As above, the quad's gradients, each 2^bias times
+                        // longer: the level they select is the bias higher.
+                        // (Without them the bias is the level, as before.)
+                        let n = spatial.min(3);
+                        match (n > 0 && implicit_derivatives(name)).then(|| self.quad_derivatives(&cs[..n])).flatten() {
+                            Some(d) => {
+                                let scale = self.unary(21, bias); // 2^bias
+                                let mut g = vec![fu; 6];
+                                for (k, &(dx, dy)) in d.iter().enumerate() {
+                                    g[k] = self.s.m.bin(c, Bin::Mul, dx, scale);
+                                    g[3 + k] = self.s.m.bin(c, Bin::Mul, dy, scale);
+                                }
+                                args.extend(g);
+                                args.push(clamp);
+                                call_sample(self, "sampleGrad.f32", 63, &args, &mut gathered)
+                            }
+                            None => {
+                                args.push(bias);
+                                call_sample(self, "sampleLevel.f32", 62, &args, &mut gathered)
+                            }
+                        }
                     }
                 }
                 63 if kind == 5 => {

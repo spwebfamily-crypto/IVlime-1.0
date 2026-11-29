@@ -911,7 +911,9 @@ fn loops_wave(native: &NativeProgram) -> bool {
     if native.stage != HwStage::Cs {
         return false;
     }
-    match std::env::var("VICTORY_LOOPS_WAVE").ok().as_deref().map(str::trim) {
+    static ASKED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let asked = ASKED.get_or_init(|| std::env::var("VICTORY_LOOPS_WAVE").ok().map(|v| v.trim().to_owned()));
+    match asked.as_deref() {
         Some("0") => false,
         Some("2") => true,
         _ => native.wave64 && lower::host_max_wave() == 32,
