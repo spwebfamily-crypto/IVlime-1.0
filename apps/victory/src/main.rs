@@ -153,6 +153,9 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
+    /// Create a graphics device and verify the selected API.
+    #[cfg(windows)]
+    BackendCheck { backend: String },
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
@@ -248,6 +251,11 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        #[cfg(windows)]
+        Command::BackendCheck { backend } => {
+            println!("{}", victory_hle::backend_check(&backend).map_err(anyhow::Error::msg)?);
+            Ok(())
+        }
         #[cfg(windows)]
         Command::UpscalerCheck { output, device, present } => {
             let size = output

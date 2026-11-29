@@ -998,6 +998,41 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// Check the runtime that actually created the device, before starting the title.
+pub fn backend_check(expected: &str) -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+
+    if !matches!(expected, "d3d12" | "vulkan") {
+        return Err(format!("unknown backend: {expected}"));
+    }
+    let _host = host().ok_or("could not create the host graphics device")?;
+    let module = |name: &str| {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let mut path = [0u16; 32768];
+        // SAFETY: the name is NUL-terminated and the buffer is writable.
+        let len = unsafe {
+            let handle = GetModuleHandleW(name.as_ptr());
+            if handle.is_null() {
+                return None;
+            }
+            GetModuleFileNameW(handle, path.as_mut_ptr(), path.len() as u32) as usize
+        };
+        (len > 0 && len < path.len()).then(|| String::from_utf16_lossy(&path[..len]))
+    };
+    let d3d12 = module("d3d12.dll").ok_or("D3D12 runtime was not loaded")?;
+    let beside_executable = std::env::current_exe().ok().and_then(|exe| {
+        Some(exe.parent()?.join("d3d12.dll").to_string_lossy().eq_ignore_ascii_case(&d3d12))
+    }) == Some(true);
+    let vulkan = module("vulkan-1.dll");
+    if expected == "vulkan" && (!beside_executable || vulkan.is_none()) {
+        return Err(format!("vkd3d did not create a Vulkan device (D3D12 runtime: {d3d12})"));
+    }
+    if expected == "d3d12" && beside_executable {
+        return Err(format!("unexpected local D3D12 runtime: {d3d12}"));
+    }
+    Ok(format!("backend: {expected}; D3D12 runtime: {d3d12}; Vulkan loader: {}", vulkan.as_deref().unwrap_or("-")))
+}
+
 fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -1411,6 +1446,7 @@ pub(crate) struct HostList {
     prelude: Mutex<Option<Prelude>>,
     /// The pipelines the list binds, for reports of slow submissions.
     pipelines: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
+    audit_pipelines: Mutex<std::collections::HashSet<String>>,
     /// What its indirect executions ran, for the report of a removed device.
     #[cfg(feature = "diagnostics")]
     indirects: indirects::Shared,
@@ -4473,6 +4509,7 @@ impl Host {
                 has_prelude_uploads: std::sync::atomic::AtomicBool::new(false),
                 prelude,
                 pipelines,
+                audit_pipelines: Mutex::default(),
                 #[cfg(feature = "diagnostics")]
                 indirects,
                 budget: OnceLock::new(),
@@ -5254,6 +5291,13 @@ impl Host {
                         last_notes(&runs)
                     ));
                 }
+                if crate::pipeline::audit::on() {
+                    for flight in &flights {
+                        for &i in &flight.order {
+                            flight.lists[i].host().audit_completed();
+                        }
+                    }
+                }
                 let plans: Vec<(&CardPlan, u64)> = flights.iter().filter_map(|f| Some((f.card.as_ref()?, f.fence))).collect();
                 // (Each byte once: the ranges are joined.)
                 let mut back: Vec<Declared> = Vec::new();
@@ -5760,6 +5804,18 @@ impl Host {
                         self.removal_data(&runs),
                         last_notes(&runs)
                     ));
+                }
+                if crate::pipeline::audit::on()
+                    && unsafe { self.fence.GetCompletedValue() } >= *submitted
+                {
+                    for flight in items.iter().filter_map(|item| match item {
+                        Late::Run(flight) => Some(flight),
+                        _ => None,
+                    }) {
+                        for &i in &flight.order {
+                            flight.lists[i].host().audit_completed();
+                        }
+                    }
                 }
                 submitting(3, flights);
                 let copying = std::time::Instant::now();
@@ -6279,6 +6335,11 @@ impl Host {
                 self.removal_data(runs),
                 last_notes(runs)
             ));
+        }
+        if crate::pipeline::audit::on() && unsafe { self.fence.GetCompletedValue() } >= *submitted {
+            for list in runs {
+                list.audit_completed();
+            }
         }
         submitting(3, runs.len());
         stage.next("submit: copying back");
@@ -6841,6 +6902,9 @@ impl HostList {
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_prelude_uploads.store(false, Ordering::Relaxed);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if crate::pipeline::audit::on() {
+            self.audit_pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         #[cfg(feature = "diagnostics")]
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
@@ -7420,6 +7484,20 @@ impl HostList {
     pub(crate) fn ran_indirect(&self, pipeline: usize, name: &str, kind: u32, count: u32, user: &[u32]) {
         if dred_on() || dred_light() {
             self.indirects.lock().unwrap_or_else(|e| e.into_inner()).note(pipeline, name, kind, count, user);
+        }
+    }
+
+    pub(crate) fn audit_record(&self, key: &str) {
+        let mut pipelines = self.audit_pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        if !pipelines.contains(key) {
+            pipelines.insert(key.to_owned());
+        }
+    }
+
+    fn audit_completed(&self) {
+        let pipelines = self.audit_pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        if !pipelines.is_empty() {
+            crate::pipeline::audit::completed(pipelines.iter());
         }
     }
 
@@ -9661,6 +9739,9 @@ struct Presenter {
 fn frame_times_line(intervals: &mut Vec<f32>) {
     if intervals.is_empty() {
         return;
+    }
+    if crate::pipeline::audit::on() {
+        tracing::info!(target: "victory_gpu::pipeline_audit", "frame-audit {intervals:?}");
     }
     intervals.sort_unstable_by(f32::total_cmp);
     let at = |q: f32| intervals[((intervals.len() - 1) as f32 * q).round() as usize];

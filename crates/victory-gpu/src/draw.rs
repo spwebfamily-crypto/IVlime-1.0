@@ -3872,6 +3872,7 @@ impl State {
 
     /// Runs a dispatch on the host.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
+        crate::pipeline::audit_request(self.pipeline as This);
         // It may write the arguments a window holds clamped.
         self.window = None;
         #[cfg(feature = "diagnostics")]
@@ -3882,6 +3883,7 @@ impl State {
         }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+            crate::pipeline::audit_skip(self.pipeline as This, "ray-tracing structure builder unavailable");
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
@@ -3942,6 +3944,7 @@ impl State {
         }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
+        crate::pipeline::audit_record(self.pipeline as This, list);
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
@@ -4517,6 +4520,7 @@ impl State {
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
     /// programs are one-dimensional).
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
+        crate::pipeline::audit_request(self.pipeline as This);
         self.window = None;
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
@@ -4539,6 +4543,7 @@ impl State {
                     }
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x.min(65_535), 1, 1) };
+                    crate::pipeline::audit_record(self.pipeline as This, list);
                     self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
                     self.mesh_scissor(list, false);
                     DRAWN.fetch_add(1, Ordering::Relaxed);
@@ -4993,6 +4998,7 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        crate::pipeline::audit_request(self.pipeline as This);
         self.window = None;
         #[cfg(feature = "diagnostics")]
         self.trace("draw", vertices, first);
@@ -5025,6 +5031,7 @@ impl State {
             if frontend.is_some() {
                 viewports(list, &self.viewports);
             }
+            crate::pipeline::audit_record(self.pipeline as This, list);
             self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -5187,6 +5194,7 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        crate::pipeline::audit_request(self.pipeline as This);
         self.window = None;
         #[cfg(feature = "diagnostics")]
         self.trace("indexed", indices, first);
@@ -5208,6 +5216,7 @@ impl State {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
+            crate::pipeline::audit_record(self.pipeline as This, list);
             self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
@@ -5305,6 +5314,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        crate::pipeline::audit_request(self.pipeline as This);
         // Skip before the argument clamp can mutate the indirect buffer.
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -5312,6 +5322,7 @@ impl State {
             return false;
         }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+            crate::pipeline::audit_skip(self.pipeline as This, "ray-tracing structure builder unavailable");
             return false;
         }
         const DRAW: u32 = 0;
@@ -5581,6 +5592,7 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         list.ran_indirect(p.pso.as_raw() as usize, &p.name, kind, max, &self.user);
+        crate::pipeline::audit_record(self.pipeline as This, list);
         if kind == DISPATCH {
             self.buffers_written();
         } else {

@@ -13,7 +13,7 @@
 //  - makes a desktop shortcut on the first start.
 //
 // It only starts victory.exe (beside it) with environment switches; nothing of the title is in
-// it. Settings: %LOCALAPPDATA%\foxhound\launcher.ini. Logs: %LOCALAPPDATA%\foxhound\logs.
+// it. Settings: %LOCALAPPDATA%\FoxHound-RTX4060\launcher.ini. Logs are in the same data directory.
 //
 // Built by scripts\build-launcher.ps1 with the C# compiler of the .NET Framework that every
 // Windows 10/11 has (C# 5: no newer syntax here).
@@ -108,7 +108,7 @@ namespace Foxhound
     // launcher.ini: key=value lines; in a value a line break is written as \n, a backslash as two.
     class Store
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "foxhound");
+        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FoxHound-RTX4060");
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         static string File_ { get { return Path.Combine(Dir, "launcher.ini"); } }
@@ -190,6 +190,14 @@ namespace Foxhound
         {
             Status s = new Status();
             return GlobalMemoryStatusEx(s) ? s.TotalPhys / 1073741824.0 : 0;
+        }
+
+        public static int CompileJobs(int threads)
+        {
+            Status s = new Status();
+            if (!GlobalMemoryStatusEx(s)) return Math.Max(1, threads / 2);
+            int availableGiB = (int)(s.AvailPhys / 1073741824UL);
+            return Math.Max(1, Math.Min(threads, availableGiB - 2));
         }
 
         // Null when there is enough, else the warning's text.
@@ -416,11 +424,19 @@ namespace Foxhound
         {
             string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
             return new Opt[] {
+                new Opt("backend", "Graphics API", false, "d3d12",
+                    new string[] { "d3d12", "vulkan" },
+                    new string[] { "DirectX 12", "Vulkan (experimental)" },
+                    "DirectX 12 uses the Windows runtime. Vulkan uses vkd3d-proton and DXVK from the vulkan-runtime folder beside the launcher."),
+                new Opt("audit", "Pipeline audit", false, "0",
+                    new string[] { "0", "1" },
+                    new string[] { "Off", "Record pipeline coverage and rendered frame times" },
+                    "Logs the pipelines requested by draws and dispatches and those whose command lists completed on the GPU."),
                 new Opt("resolution", "Resolution", false, "1440",
                     new string[] { "1080", "1440", "4k" },
                     new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "4K: Series X profile" },
                     "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
-                new Opt("dlss", "DLSS", false, "quality",
+                new Opt("dlss", "DLSS", false, "off",
                     new string[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
                     "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
@@ -502,6 +518,8 @@ namespace Foxhound
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG",
         };
 
+        public static string Backend(Store s) { return s.Get("backend", "d3d12") == "vulkan" ? "vulkan" : "d3d12"; }
+
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
 
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
@@ -517,7 +535,7 @@ namespace Foxhound
         }
 
         // Where the layer keeps its caches unless told otherwise (victory-core's default).
-        public static readonly string DefaultCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "cache");
+        public static readonly string DefaultCacheDir = Path.Combine(Store.Dir, "cache");
 
         // The cache folder chosen in the launcher, if it is still there ("": the default).
         public static string CacheDir(Store s)
@@ -528,7 +546,7 @@ namespace Foxhound
 
         public static bool DlssUsable(Store s, Card card)
         {
-            return StreamlineDir(s).Length > 0 && (card.Nvidia || card.Gb == 0);
+            return Backend(s) == "d3d12" && StreamlineDir(s).Length > 0 && (card.Nvidia || card.Gb == 0);
         }
 
         public static Dictionary<string, string> Environment_(Store s, Card card)
@@ -537,7 +555,7 @@ namespace Foxhound
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
             if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
-            string dlss = s.Get("dlss", "quality");
+            string dlss = s.Get("dlss", "off");
             if (dlss != "off" && DlssUsable(s, card))
             {
                 env["VICTORY_DLSS"] = "1";
@@ -562,15 +580,13 @@ namespace Foxhound
             env["VICTORY_LAUNCHER_KEYS"] = "1";
             if (!File.Exists(ControlSet.FilePath)) new ControlSet().Save();
             env["VICTORY_CONTROLS_FILE"] = ControlSet.FilePath;
-            if (CacheDir(s).Length > 0) env["VICTORY_CACHE_DIR"] = CacheDir(s);
             string fps = s.Get("fps", "title");
             if (fps == "40") env["VICTORY_FRAME_INTERVAL_MS"] = "25";
             else if (fps == "60") env["VICTORY_FRAME_INTERVAL_MS"] = "16.667";
-            // Profiles 2-4: saves and settings in a data folder of their own (issue #11).
+            // Profiles have their own save directory in this launcher installation.
             string profile = s.Get("profile", "1");
             if (profile == "2" || profile == "3" || profile == "4")
             {
-                env["VICTORY_DATA_DIR"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "victory", "data-profile" + profile);
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
             if (s.Get("log", "full") == "warn") env["VICTORY_LOG"] = "warn";
@@ -583,6 +599,23 @@ namespace Foxhound
                 string name = line.Substring(0, eq).Trim();
                 if (!name.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)) name = "VICTORY_" + name;
                 env[name.ToUpperInvariant()] = line.Substring(eq + 1).Trim();
+            }
+            string backend = Backend(s);
+            string cache = CacheDir(s);
+            env["VICTORY_HOME"] = Store.Dir;
+            env["VICTORY_CACHE_DIR"] = Path.Combine(cache.Length > 0 ? cache : DefaultCacheDir, backend);
+            env["VICTORY_DATA_DIR"] = Path.Combine(Store.Dir, profile == "2" || profile == "3" || profile == "4" ? "data-profile" + profile : "data");
+            if (s.Get("audit", "0") == "1")
+            {
+                env["VICTORY_PIPELINE_AUDIT"] = "1";
+                env["VICTORY_LOG"] = "info";
+            }
+            if (backend == "vulkan")
+            {
+                env["VICTORY_DLSS"] = "0";
+                env["VICTORY_FRAMEGEN"] = "0";
+                env["VKD3D_SHADER_CACHE_PATH"] = env["VICTORY_CACHE_DIR"];
+                env["DXVK_LOG_PATH"] = Store.LogDir;
             }
             return env;
         }
@@ -737,7 +770,7 @@ namespace Foxhound
             // 30 is the rate the layer holds; 40 and 60 are experimental (60 can stall).
             picks.Add(new KeyValuePair<string, string>("fps", "title"));
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
-            picks.Add(new KeyValuePair<string, string>("textures", "auto"));
+            picks.Add(new KeyValuePair<string, string>("textures", card.Gb > 0 && card.Gb < 11 ? "ondemand" : "auto"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
             if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
@@ -904,7 +937,7 @@ namespace Foxhound
         {
             string more = "";
             if ((o.Key == "dlss" || o.Key == "framegen") && !Settings.DlssUsable(store, card))
-                more = Settings.SeriesS(store) ? " (Not with the Series S profile.)"
+                more = Settings.Backend(store) == "vulkan" ? " (Available with DirectX 12.)"
                     : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
             Hint.Text = o.Hint + more;
         }
@@ -1315,6 +1348,53 @@ namespace Foxhound
         bool quitting;
 
         string Victory { get { return Path.Combine(here, Settings.Diag(store) ? "victory-diag.exe" : "victory.exe"); } }
+        string runBinary;
+        string runBackend;
+        bool auditAtOnce;
+
+        string PrepareBinary(string backend)
+        {
+            if (backend == "d3d12") return Victory;
+            string source = store.Get("vulkan_dir", Path.Combine(here, "vulkan-runtime"));
+            List<string> files = new List<string> { Path.Combine(source, "d3d12.dll"),
+                Path.Combine(source, "d3d12core.dll"), Path.Combine(source, "dxgi.dll") };
+            foreach (string file in files)
+                if (!File.Exists(file)) throw new IOException("Vulkan dependency missing: " + file);
+            string unwind = Path.Combine(source, "libunwind.dll");
+            if (File.Exists(unwind)) files.Add(unwind);
+            files.Add(Victory);
+
+            StringBuilder version = new StringBuilder();
+            using (System.Security.Cryptography.SHA256 digest = System.Security.Cryptography.SHA256.Create())
+            {
+                foreach (string file in files)
+                    using (FileStream input = File.OpenRead(file))
+                        version.Append(Convert.ToBase64String(digest.ComputeHash(input)));
+                version.Insert(0, Path.GetFileName(Victory));
+                string key = BitConverter.ToString(digest.ComputeHash(Encoding.UTF8.GetBytes(version.ToString()))).Replace("-", "");
+                string runtime = Path.Combine(Store.Dir, "runtime", key.Substring(0, 24));
+                Directory.CreateDirectory(runtime);
+                foreach (string file in files)
+                {
+                    string destination = Path.Combine(runtime, Path.GetFileName(file));
+                    if (File.Exists(destination)) continue;
+                    string temporary = destination + ".new";
+                    File.Copy(file, temporary, true);
+                    File.Move(temporary, destination);
+                }
+                return Path.Combine(runtime, Path.GetFileName(Victory));
+            }
+        }
+
+        void VulkanFailure(string message)
+        {
+            BackToLauncher(message);
+            if (MessageBox.Show(this, message + "\n\nUse DirectX 12 for the next launch?", "Vulkan",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            store.Set("backend", "d3d12");
+            store.Save();
+            panel.Fill();
+        }
 
         readonly bool playAtOnce;
         readonly bool prepareOnly;
@@ -1327,7 +1407,20 @@ namespace Foxhound
         {
             for (int n = 0; n < args.Length; n++)
             {
-                if (args[n] == "--play") playAtOnce = true;
+                if (args[n] == "--backend")
+                {
+                    if (++n == args.Length || (args[n] != "d3d12" && args[n] != "vulkan"))
+                        throw new ArgumentException("Use --backend d3d12 or --backend vulkan.");
+                    store.Set("backend", args[n]);
+                    store.Save();
+                }
+                else if (args[n] == "--vulkan-dir" && n + 1 < args.Length)
+                {
+                    store.Set("vulkan_dir", Path.GetFullPath(args[++n]));
+                    store.Save();
+                }
+                else if (args[n] == "--audit") auditAtOnce = true;
+                else if (args[n] == "--play") playAtOnce = true;
                 else if (args[n] == "--prepare") { playAtOnce = true; prepareOnly = true; }
                 else if (args[n] == "--game" && n + 1 < args.Length)
                 {
@@ -1336,14 +1429,14 @@ namespace Foxhound
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
             }
-            Text = "Foxhound";
+            Text = "FoxHound RTX 4060";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
             const int w = 600, x = 28;
-            Label head = Theme.Label("Foxhound", Theme.Head, Theme.Text);
+            Label head = Theme.Label("FoxHound RTX 4060", Theme.Head, Theme.Text);
             head.Location = new Point(x, 18);
             Label sub = Theme.Label("Runs your own copy of the title. No game files are included.", Theme.Small, Theme.Dim);
             sub.Location = new Point(x + 2, 56);
@@ -1354,8 +1447,11 @@ namespace Foxhound
             y += 34;
             cacheBox = PathRow("Cache folder", x, y, w, PickCache);
             y += 42;
-            if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
-            if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
+            if (card.Gb > 0 && card.Gb < 11)
+            {
+                if (!store.Has("resolution")) store.Set("resolution", "1080");
+                if (!store.Has("textures")) store.Set("textures", "ondemand");
+            }
             panel = new OptionsPanel(store, card, false, w);
             panel.Location = new Point(x, y);
             y += panel.Height + 4;
@@ -1565,7 +1661,7 @@ namespace Foxhound
         {
             try
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Foxhound.lnk");
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FoxHound RTX 4060.lnk");
                 IShellLinkW link = (IShellLinkW)new ShellLinkObject();
                 link.SetPath(Application.ExecutablePath);
                 link.SetWorkingDirectory(here);
@@ -1589,6 +1685,12 @@ namespace Foxhound
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Dictionary<string, string> env = Settings.Environment_(store, card);
+            runBackend = Settings.Backend(store);
+            if (auditAtOnce)
+            {
+                env["VICTORY_PIPELINE_AUDIT"] = "1";
+                env["VICTORY_LOG"] = "info";
+            }
             env["VICTORY_GAME_DIR"] = Path.GetDirectoryName(exe);
             string console = Settings.SeriesS(store) ? "series-s" : "series-x";
             cancelled = false;
@@ -1619,20 +1721,24 @@ namespace Foxhound
             try
             {
                 Directory.CreateDirectory(Store.LogDir);
+                Directory.CreateDirectory(env["VICTORY_CACHE_DIR"]);
+                runBinary = PrepareBinary(runBackend);
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
-                // The tools cannot ask the card as a run does: NVIDIA and Intel cards run waves of
-                // 32 lanes, AMD cards the console's 64.
-                if (!card.Amd) toolEnv["VICTORY_HOST_WAVE"] = "32";
-                FileInfo layer = new FileInfo(Victory);
+                FileInfo layer = new FileInfo(runBinary);
                 List<string> parts = new List<string>();
                 foreach (KeyValuePair<string, string> p in toolEnv)
                     if (Array.IndexOf(Settings.NotOfShaders, p.Key.ToUpperInvariant()) < 0) parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
-                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + Path.GetDirectoryName(exe) + " " + string.Join(" ", parts.ToArray());
-                string stampFile = Path.Combine(Store.Dir, "prepared.txt");
+                string stamp = layer.Length + " " + layer.LastWriteTimeUtc.Ticks + " " + layer.DirectoryName + " " + Path.GetDirectoryName(exe) + " " + string.Join(" ", parts.ToArray());
+                string stampFile = Path.Combine(env["VICTORY_CACHE_DIR"], "prepared.txt");
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
-                string prepLog = Path.Combine(Store.LogDir, "prepare.log");
+                string prepLog = Path.Combine(Store.LogDir, "prepare-" + runBackend + ".log");
                 File.WriteAllText(prepLog, "");
+                Stage("Checking graphics API", runBackend, -1, 0);
+                int checkedBackend = RunTool("backend-check " + runBackend, toolEnv, prepLog, delegate { });
+                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                if (checkedBackend != 0) throw new IOException("Graphics device check failed. See " + prepLog);
+                int jobs = MemoryCheck.CompileJobs(Environment.ProcessorCount);
                 DateTime began = DateTime.Now;
                 if (before != stamp)
                 {
@@ -1642,7 +1748,7 @@ namespace Foxhound
                     if (total == 0) total = 25758;
                     int last = 0;
                     Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
-                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\"", toolEnv, prepLog, delegate(string line)
+                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\" --jobs " + jobs, toolEnv, prepLog, delegate(string line)
                     {
                         Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
                         if (!m.Success) return;
@@ -1650,7 +1756,7 @@ namespace Foxhound
                         Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
                     });
                     if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
-                    if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be translated (see prepare.log under Logs). Is the game folder right?"); }); return; }
+                    if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be prepared. See " + prepLog); }); return; }
                     File.WriteAllText(stampFile, stamp);
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
@@ -1658,7 +1764,7 @@ namespace Foxhound
                 Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
-                RunTool("warm", toolEnv, prepLog, delegate(string line)
+                RunTool("warm --jobs " + Math.Max(1, jobs * 2 / 3), toolEnv, prepLog, delegate(string line)
                 {
                     Match k = Regex.Match(line, @"^(\d+) pipelines known");
                     if (k.Success) known = int.Parse(k.Groups[1].Value);
@@ -1686,7 +1792,11 @@ namespace Foxhound
             catch (Exception e)
             {
                 string text = e.Message;
-                Ui(delegate { BackToLauncher("Could not prepare: " + text); });
+                Ui(delegate
+                {
+                    if (runBackend == "vulkan") VulkanFailure(text);
+                    else BackToLauncher("Could not prepare: " + text);
+                });
             }
         }
 
@@ -1713,7 +1823,7 @@ namespace Foxhound
             using (Process p = new Process())
             {
                 w.AutoFlush = true;
-                p.StartInfo = Info(Victory, arguments, here, env);
+                p.StartInfo = Info(runBinary, arguments, Path.GetDirectoryName(runBinary), env);
                 DataReceivedEventHandler on = delegate(object sender, DataReceivedEventArgs e)
                 {
                     if (e.Data == null) return;
@@ -1758,15 +1868,15 @@ namespace Foxhound
                 // A capture trigger left by an earlier run (the layer watches the file and does not remove it) would
                 // capture this run's first frame, and a run takes one capture: F2 then did nothing (2026-11-29).
                 try { File.Delete(Path.Combine(Settings.CaptureDir, "go")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                logPath = Path.Combine(Store.LogDir, "foxhound-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                logPath = Path.Combine(Store.LogDir, "foxhound-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + runBackend + ".log");
                 log = new StreamWriter(logPath, false, new UTF8Encoding(false));
                 log.AutoFlush = true;
                 List<string> parts = new List<string>();
                 foreach (KeyValuePair<string, string> p in env) if (p.Key != "VICTORY_GAME_DIR") parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
-                log.WriteLine("# launcher " + Application.ProductVersion + "; card: " + card.Name + string.Format(" {0:0.#} GB", card.Gb) + "; console=" + console + "; display=" + store.Get("display", "fullscreen") + "; switches: " + string.Join(" ", parts.ToArray()));
+                log.WriteLine("# launcher " + Application.ProductVersion + "; card: " + card.Name + string.Format(" {0:0.#} GB", card.Gb) + "; backend=" + runBackend + "; console=" + console + "; display=" + store.Get("display", "fullscreen") + "; switches: " + string.Join(" ", parts.ToArray()));
                 Process p2 = new Process();
-                p2.StartInfo = Info(Victory, "run \"" + exe + "\" --console " + console + " --execute", here, env);
+                p2.StartInfo = Info(runBinary, "run \"" + exe + "\" --console " + console + " --execute", Path.GetDirectoryName(runBinary), env);
                 StreamWriter w = log;
                 DataReceivedEventHandler on = delegate(object sender, DataReceivedEventArgs e)
                 {
@@ -1837,6 +1947,11 @@ namespace Foxhound
                 int code = 0;
                 try { code = game.ExitCode; } catch (InvalidOperationException) { }
                 if (quitting) { Application.Exit(); return; }
+                if (code != 0 && runBackend == "vulkan")
+                {
+                    VulkanFailure("Vulkan exited with code " + code + "." + LastError() + " See " + logPath);
+                    return;
+                }
                 BackToLauncher(window == IntPtr.Zero
                     ? "The title ended before its window appeared (code " + code + ")." + LastError() + " The rest is at the end of the newest log (Logs)."
                     : "The title ended (code " + code + "). Log: " + Path.GetFileName(logPath));
@@ -1946,14 +2061,18 @@ namespace Foxhound
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool first;
-            using (Mutex one = new Mutex(true, "FoxhoundLauncher-7c1e", out first))
+            using (Mutex one = new Mutex(true, "FoxHound-RTX4060-Launcher", out first))
             {
                 if (!first)
                 {
                     MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
-                Application.Run(new MainForm(args));
+                try { Application.Run(new MainForm(args)); }
+                catch (ArgumentException error)
+                {
+                    MessageBox.Show(error.Message, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
         }
     }

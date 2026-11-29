@@ -41,6 +41,8 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
+    audit_requested: AtomicBool,
+    audit_failed: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]) or a confirmed
     /// opening-scene / bake producer that must never sit behind cold RT shaders.
     screen: bool,
@@ -152,11 +154,30 @@ impl Pending {
             made: OnceLock::new(),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            audit_requested: AtomicBool::new(false),
+            audit_failed: AtomicBool::new(false),
         }
     }
 
     pub(super) fn key(&self) -> &str {
         &self.key
+    }
+
+    pub(crate) fn audit_request(&self) {
+        if !self.audit_requested.load(Ordering::Relaxed)
+            && !self.audit_requested.swap(true, Ordering::Relaxed)
+        {
+            super::audit::request(&self.key, &hashes(self));
+        }
+    }
+
+    pub(super) fn audit_failure(&self, reason: &str) {
+        if super::audit::on()
+            && !self.audit_failed.load(Ordering::Relaxed)
+            && !self.audit_failed.swap(true, Ordering::Relaxed)
+        {
+            super::audit::failure(&self.key, reason);
+        }
     }
 
     fn make(&self) {
@@ -177,7 +198,6 @@ impl Pending {
 /// "being made"; `None` if it has one. (A pipeline left out is never made:
 /// it was counted as "being made" in every frame, some 630 indirect
 /// ray-tracing resolves a frame in gameplay, while no pipeline was queued.)
-#[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
     if let Some(why) = p.left_out {
         return Some(format!("left out on purpose: {why}"));
@@ -258,7 +278,8 @@ pub(crate) fn waiting() -> u64 {
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
-    if p.left_out.is_some() {
+    if let Some(reason) = p.left_out {
+        p.audit_failure(reason);
         LEFT_OUT.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -271,7 +292,15 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         start(p, REQUESTED);
         wait(p, crate::frame::current());
     }
-    p.made.get()?.as_ref()
+    match p.made.get()? {
+        Some(made) => Some(made),
+        None => {
+            if super::audit::on() && !p.audit_failed.load(Ordering::Relaxed) {
+                p.audit_failure(&missing(p).unwrap_or_default());
+            }
+            None
+        }
+    }
 }
 
 /// Makes `p` on this thread if it is not made yet (waiting for a worker

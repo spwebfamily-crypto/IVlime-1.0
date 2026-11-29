@@ -459,6 +459,27 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+#[cfg(windows)]
+pub(crate) fn audit_request(this: This) {
+    if audit::on() && !this.is_null() {
+        pipeline(this).host.audit_request();
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn audit_skip(this: This, reason: &str) {
+    if audit::on() && !this.is_null() {
+        pipeline(this).host.audit_failure(reason);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn audit_record(this: This, list: &crate::host::HostList) {
+    if audit::on() && !this.is_null() {
+        list.audit_record(pipeline(this).host.key());
+    }
+}
+
 /// Whether one of the containers of the title pipeline `this` is one `f`
 /// picks (false for none bound). Known at the call, before any host
 /// pipeline is made.
@@ -819,6 +840,8 @@ pub mod known;
 mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(windows)]
+pub(crate) mod audit;
 #[cfg(windows)]
 pub(crate) mod samplers;
 
