@@ -24,6 +24,8 @@ pub const ROOT_CBV_SPACE: u32 = 1;
 /// root SRV also tells the host that the buffer views of the whole heap
 /// must be ready when it runs, not only those its tables name.
 pub const SLOT_STRIDES: u8 = 255;
+/// Root SRV of guest addresses for buffer views indexed through the view heap.
+pub const SLOT_HEAP_ADDRESSES: u8 = 251;
 /// The same table of strides and format kinds as [`SLOT_STRIDES`], bound for
 /// shaders that only inspect views from descriptor tables (`RootType::Table`).
 /// Kept distinct from [`SLOT_STRIDES`] so the host binds the table without

@@ -254,6 +254,7 @@ fn mirror(handle: u64) {
     };
     if let Some(host) = heap.host.get() {
         if let Some(host) = host {
+            host.refresh_guest_addresses([(index, handle)].into_iter());
             host.mirror(index, handle, false);
         }
         return;
@@ -264,6 +265,7 @@ fn mirror(handle: u64) {
         Some(host) => {
             drop(pending);
             if let Some(host) = host {
+                host.refresh_guest_addresses([(index, handle)].into_iter());
                 host.mirror(index, handle, false);
             }
         }
@@ -675,6 +677,7 @@ pub(crate) fn sync_heaps() {
                     unsafe { copied.changes(first as u32, &records[..(count * step) as usize], &mut changed) };
                     records
                 };
+                host.refresh_guest_addresses(changed.iter().map(|&index| (index, start + u64::from(index) * step)));
                 for &index in &changed {
                     let at = (u64::from(index) - first) as usize * step as usize;
                     let word = |n: usize| {
@@ -2064,6 +2067,67 @@ mod tests {
     fn create(desc: HeapDesc, placement: Placement, out: &mut This) -> HRESULT {
         let extended = Extended(desc, placement);
         create_heap(std::ptr::null(), &extended.0, &HEAP_IIDS[0], out)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn guest_heap_addresses_follow_descriptor_writes_and_copies() {
+        use windows::Win32::Graphics::Direct3D12::D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        // SAFETY: Windows allocates a writable allocation owned by the test.
+        let memory = unsafe {
+            VirtualAlloc(std::ptr::null(), crate::watch::PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE)
+        };
+        assert!(!memory.is_null());
+        let mut object: This = std::ptr::null();
+        let desc = HeapDesc { kind: VIEWS_KIND, count: 4, flags: SHADER_VISIBLE, nodes: 0 };
+        let placement = Placement { address: memory as u64, size: 4 * 32 };
+        assert_eq!(create(desc, placement, &mut object), S_OK);
+        let title = heap(object);
+        let Some(host) = title.host() else {
+            release(object);
+            // SAFETY: the title heap no longer references the test allocation.
+            unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
+            return;
+        };
+        let make_view = |address: u64| {
+            let mut desc = [0; 10];
+            desc[1] = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
+            desc[4] = address as u32;
+            desc[5] = (address >> 32) as u32;
+            View::Shader(0, Some(desc))
+        };
+        let address = 0x11_1234_5600;
+        let first = title.handle(1).unwrap();
+        let second = title.handle(2).unwrap();
+        let third = title.handle(3).unwrap();
+        record(first, make_view(address));
+        let (gpu, upload) = host.guest_addresses(title).expect("allocating address metadata");
+        let mut bytes = std::ptr::null_mut();
+        // SAFETY: the metadata lives through the assertions, and the GPU
+        // is not reading or writing this test heap.
+        unsafe { upload.Map(0, None, Some(&mut bytes)).unwrap() };
+        let read = |slot| unsafe { bytes.cast::<u64>().add(slot).read_volatile() };
+        assert_eq!((read(0), read(1), read(2)), (0, address, 0));
+        copy_simple(std::ptr::null(), 1, second, first, VIEWS_KIND);
+        assert_eq!(read(2), address);
+        // SAFETY: two non-overlapping slots of this placed heap.
+        unsafe { std::ptr::copy_nonoverlapping(first as *const u8, third as *mut u8, 32) };
+        assert_eq!(read(3), 0);
+        sync_heaps();
+        assert_eq!(read(3), address);
+        record(first, View::Constant(0, 0));
+        assert_eq!((read(1), read(2)), (0, address));
+        assert_eq!(host.guest_addresses(title).unwrap().0, gpu);
+        // SAFETY: paired with Map above, no more reads through `bytes`.
+        unsafe { upload.Unmap(0, None) };
+        release(object);
+        // SAFETY: the title heap no longer references the test allocation.
+        unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
     }
 
     #[cfg(windows)]

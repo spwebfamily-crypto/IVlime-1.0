@@ -369,3 +369,65 @@ fn a_tables_raw_buffer_is_read_at_its_raw_twin() {
         assert_eq!(got[..2], [0, 6], "{label}");
     }
 }
+
+#[test]
+fn reads_only_a_buffer_address_from_the_view_heap() {
+    use super::host::{Dispatch, Host, Root};
+    use super::shader::{SLOT_HEAP_ADDRESSES, SLOT_STRIDES_COUNT};
+
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let host = Host::new(false).ok();
+    let address = [0x7134_56a0, 0x0000_001b];
+    for (slot, expected) in [(1, address), (SLOT_STRIDES_COUNT, [0, 0])] {
+        let load = [
+            0xBE86_0301, // s_mov_b32 s6, s1
+            0xBE87_0380, // s_mov_b32 s7, 0
+            0xBE8C_03FF, // s_mov_b32 s12, byte offset
+            slot * 32,
+            0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12
+            0x1800_0000,
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0xBE84_0308, // s_mov_b32 s4, s8
+            0x8705_FF09, // s_and_b32 s5, s9, 0xffff: address bits
+            0x0000_FFFF,
+        ];
+        let shader = build(&[TABLE, &load, STORE].concat(), (4, 0)).expect("translates the address load");
+        assert_eq!(shader.root_srvs, [SLOT_HEAP_ADDRESSES]);
+        if let Some(host) = &host {
+            let (root, pso) = host.compute_pipeline(&shader).expect("address pipeline");
+            let roots = vec![
+                (0, Root::Constants(vec![0; shader.user_data_dwords().max(1) as usize])),
+                (1, Root::View { srv: true, data: vec![0x1234_5678, 0x15, address[0], address[1]] }),
+            ];
+            let captured = host
+                .dispatch(
+                    &root,
+                    &pso,
+                    &Dispatch {
+                        roots,
+                        views: &[View::RawUav(1), View::RawUav(1), View::RawUav(2)],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
+                )
+                .expect("address dispatch");
+            assert_eq!(captured.last().expect("address output"), &expected, "slot {slot}");
+        }
+    }
+}
+
+#[test]
+fn heap_address_metadata_cannot_replace_a_full_descriptor_word() {
+    let read = [
+        0xBE86_0301, // s_mov_b32 s6, s1
+        0xBE87_0380, // s_mov_b32 s7, 0
+        0xBE8C_03A0, // s_mov_b32 s12, 32
+        0xF408_0203, // s_load_dwordx4 s[8:11], s[6:7], s12
+        0x1800_0000,
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0xBE84_0308, // s_mov_b32 s4, s8
+        0xBE85_0309, // s_mov_b32 s5, s9: the whole descriptor word
+    ];
+    let result = build(&[TABLE, &read, STORE].concat(), (4, 0));
+    assert!(matches!(result, Err(ShaderError::Unsupported { what: "a descriptor read only as data", .. })));
+}

@@ -2195,6 +2195,21 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == victory_shader::emit::SLOT_HEAP_ADDRESSES {
+                        let Some(gpu) = self.heap_addresses(list) else {
+                            once!("a shader reads view heap addresses without a metadata buffer: the draw is dropped");
+                            return false;
+                        };
+                        // SAFETY: an open list that retains the address table.
+                        unsafe {
+                            if compute {
+                                l.SetComputeRootShaderResourceView(param, gpu);
+                            } else {
+                                l.SetGraphicsRootShaderResourceView(param, gpu);
+                            }
+                        }
+                        continue;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
@@ -2515,6 +2530,21 @@ impl State {
             }
         }
         true
+    }
+
+    /// Binds the guest address metadata belonging to the shader's view heap.
+    fn heap_addresses(&self, list: &HostList) -> Option<u64> {
+        let heap = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())?;
+        let (gpu, buffer) = heap.host()?.guest_addresses(heap)?;
+        if list.first_use(gpu as usize | 3) {
+            list.keep(&buffer);
+        }
+        Some(gpu)
     }
 
     /// For a shader that picks buffers from the view heap by an index it

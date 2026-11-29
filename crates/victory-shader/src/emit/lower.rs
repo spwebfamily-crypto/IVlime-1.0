@@ -475,9 +475,10 @@ fn lane_regions(st: &Structured) -> Option<Vec<(usize, Vec<bool>)>> {
 }
 
 /// [`lane_regions`]; with `group`, the wave-wide branches too ([`all_lane_blocks_of`]).
-/// A loop-closing branch is inside its own divergent region because a lane
-/// that left the loop cannot participate in later iterations.
+/// With console waves meeting on their own, a loop-closing branch is
+/// inside its own divergent region.
 fn lane_regions_of(st: &Structured, group: bool) -> Option<Vec<(usize, Vec<bool>)>> {
+    let loops = PAIR_MEETINGS.get();
     let n = st.exits.len();
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (b, e) in st.exits.iter().enumerate() {
@@ -528,7 +529,7 @@ fn lane_regions_of(st: &Structured, group: bool) -> Option<Vec<(usize, Vec<bool>
         let mut seen = vec![false; n];
         let mut stack: Vec<usize> = succ[d].clone();
         while let Some(b) = stack.pop() {
-            if seen[b] || pdom[d][b / 64] >> (b % 64) & 1 == 1 && b != d {
+            if seen[b] || pdom[d][b / 64] >> (b % 64) & 1 == 1 && !(loops && b == d) {
                 continue;
             }
             seen[b] = true;
@@ -3446,6 +3447,51 @@ impl<'a> Lower<'a> {
         let lo = self.host_word(RootType::Other(USER_VIEW_ADDRESS), rp.slot, dword);
         let hi = self.host_word(RootType::Other(USER_VIEW_ADDRESS + 1), rp.slot, dword);
         Some((lo, hi))
+    }
+
+    /// Guest address of a buffer the code selects from the view heap.
+    fn heap_view_address(&mut self, site: Site, high: Option<Value>) -> Result<Option<(V, V)>, Why> {
+        use super::shader::{SLOT_HEAP_ADDRESSES, SLOT_STRIDES_COUNT};
+        let root = self.scalar.get(&site).and_then(|a| self.x.native.layout.get(a.param));
+        if !root.is_some_and(|rp| rp.root == RootType::ResourceHeap) {
+            return Ok(None);
+        }
+        let Some(high) = high else { return Ok(None) };
+        // The upper descriptor dword also contains non-address fields. A
+        // direct mask of its address bits is the evidence that those fields
+        // are not needed. A join or a full-word consumer needs other metadata.
+        let mut masked = false;
+        for block in &self.x.p.blocks {
+            if block.phis.iter().any(|phi| phi.args.contains(&high)) {
+                return Ok(None);
+            }
+            for use_ in block.insts.iter().filter(|use_| use_.reads.iter().any(|r| r.1 == high)) {
+                if use_.name() != "s_and_b32"
+                    || !matches!(&use_.fields, Fields::Sop { src, .. }
+                        if src.iter().any(|v| matches!(v, Operand::Literal(bits) if *bits <= 0xffff)))
+                {
+                    return Ok(None);
+                }
+                masked = true;
+            }
+        }
+        if !masked {
+            return Ok(None);
+        }
+        let index = self.heap_index(site, 0, false)?;
+        let c = self.cur;
+        let count = self.s.m.i32(SLOT_STRIDES_COUNT);
+        let zero = self.s.m.i32(0);
+        let in_range = self.s.m.cmp(c, pred::IULT, index, count);
+        let safe_index = self.s.m.select(c, in_range, index, zero);
+        let shift = self.s.m.i32(3);
+        let byte = self.s.m.bin(c, Bin::Shl, safe_index, shift);
+        let handle = self.s.root_srv_handle(SLOT_HEAP_ADDRESSES);
+        let words = self.raw_dwords(handle, byte, 2);
+        Ok(Some((
+            self.s.m.select(c, in_range, words[0], zero),
+            self.s.m.select(c, in_range, words[1], zero),
+        )))
     }
 
     /// `lo`, `hi` plus the instruction's byte offset `off`, with the carry.
@@ -7216,9 +7262,15 @@ impl<'a> Lower<'a> {
             // A buffer view the code only takes the address of, to walk
             // the memory behind it (a ray-tracing structure): the address
             // from the host, the other dwords have no value.
-            if count <= 4
-                && let Some((lo, hi)) = self.view_address(site)
-            {
+            let address = match count {
+                4 => match self.view_address(site) {
+                    Some(address) => Some(address),
+                    None => self.heap_view_address(site, inst.write(Reg::S(code + 1)))?,
+                },
+                1 | 2 => self.view_address(site),
+                _ => None,
+            };
+            if let Some((lo, hi)) = address {
                 for k in 0..count {
                     let reg = Reg::S(code + k as u8);
                     match k {

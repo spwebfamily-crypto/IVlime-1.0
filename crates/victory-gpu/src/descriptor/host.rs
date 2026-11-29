@@ -123,6 +123,27 @@ impl Made {
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+struct GuestAddressTable {
+    buffer: ID3D12Resource,
+    gpu: u64,
+    mapped: usize,
+}
+
+impl GuestAddressTable {
+    fn write(&self, slot: u32, record: &[u8]) {
+        let word = |i| u32::from_le_bytes(record[i..i + 4].try_into().unwrap());
+        let address = if word(0) == VIEW_TAG {
+            view_at(word(4), word(8)).as_ref().and_then(view_address).unwrap_or(0)
+        } else {
+            0
+        };
+        // SAFETY: an aligned entry inside the upload mapping. The heap's
+        // lock orders CPU updates. The title must keep slots used by a live
+        // dispatch intact, just as it does for the descriptors themselves.
+        unsafe { (self.mapped as *mut u64).add(slot as usize).write_volatile(address) };
+    }
+}
+
 pub(crate) struct HostHeap {
     /// Identity of this host heap instance, checked by [`release`] so a stale
     /// list resetting after a title heap was replaced at the same address does
@@ -196,6 +217,9 @@ pub(crate) struct HostHeap {
     /// (`victory_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
+    /// Allocated only if a shader reads guest buffer addresses by heap slot.
+    guest_addresses: Mutex<Option<GuestAddressTable>>,
+    wants_guest_addresses: std::sync::atomic::AtomicBool,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -2382,6 +2406,8 @@ impl HostHeap {
             free: std::sync::atomic::AtomicU32::new(extra),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides,
+            guest_addresses: Mutex::default(),
+            wants_guest_addresses: std::sync::atomic::AtomicBool::new(false),
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
             textures: Mutex::new(TextureQueue::with_marks(marks.clone())),
@@ -2620,6 +2646,58 @@ impl HostHeap {
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)
+    }
+
+    /// GPU address and lifetime of the guest address table for the bound heap.
+    pub(crate) fn guest_addresses(&self, title: &super::Heap) -> Option<(u64, ID3D12Resource)> {
+        use victory_shader::emit::SLOT_STRIDES_COUNT;
+        let step = super::increment(title.desc.kind)? as usize;
+        let mut table = self.guest_addresses.lock().unwrap_or_else(|e| e.into_inner());
+        if table.is_none() {
+            let size = u64::from(SLOT_STRIDES_COUNT) * 8;
+            let (buffer, data) = host()?.upload_buffer(size)?;
+            // SAFETY: the whole upload mapping and its live resource.
+            let gpu = unsafe {
+                data.write_bytes(0, size as usize);
+                buffer.GetGPUVirtualAddress()
+            };
+            let new = GuestAddressTable { buffer, gpu, mapped: data as usize };
+            // Updates that encounter this flag wait for the initial snapshot
+            // and then read the current record. Earlier writes are in the snapshot.
+            self.wants_guest_addresses.store(true, Ordering::Release);
+            let mut records = vec![0u8; crate::watch::PAGE];
+            let per_read = (records.len() / step) as u32;
+            let count = self.count.min(SLOT_STRIDES_COUNT);
+            for first in (0..count).step_by(per_read as usize) {
+                let n = (count - first).min(per_read) as usize;
+                let copy = &mut records[..n * step];
+                let address = title.start as usize + first as usize * step;
+                crate::host::read_there(address as *const u8, copy);
+                for (i, record) in copy.chunks_exact(step).enumerate() {
+                    new.write(first + i as u32, record);
+                }
+            }
+            crate::host::name(&new.buffer, || "guest buffer addresses by view heap slot".to_owned());
+            *table = Some(new);
+        }
+        table.as_ref().map(|t| (t.gpu, t.buffer.clone()))
+    }
+
+    /// Refreshes address metadata on descriptor API writes and on raw heap copies.
+    pub(crate) fn refresh_guest_addresses(&self, slots: impl ExactSizeIterator<Item = (u32, u64)>) {
+        if slots.len() == 0 || !self.wants_guest_addresses.load(Ordering::Acquire) {
+            return;
+        }
+        let table = self.guest_addresses.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(table) = &*table else { return };
+        let count = self.count.min(victory_shader::emit::SLOT_STRIDES_COUNT);
+        for (slot, address) in slots.filter(|&(slot, _)| slot < count) {
+            let mut record = [0; 12];
+            if !crate::host::read_into(address as *const u8, &mut record) {
+                record.fill(0);
+            }
+            table.write(slot, &record);
+        }
     }
 
     /// Up to `max` title slots whose texture view is due at `frame`, each

@@ -1,4 +1,33 @@
-# foxhound
+# IVlime-1.0
+
+IVlime é uma camada de compatibilidade experimental para Windows baseada no FoxHound v0.8. O perfil automático começa em 1080p para a RTX 4060 de 8 GB. O launcher oferece DirectX 12 como padrão, Vulkan via vkd3d-proton e uma opção para registrar a cobertura dos pipelines e o tempo de cada quadro renderizado.
+
+A meta de validação é executar pelo menos 90% dos pipelines observados no roteiro em **cada API** e sustentar 30 FPS renderizados na RTX 4060. Consulte o [roteiro de validação](docs/rtx4060-validation.md).
+
+Em testes isolados na RTX 4060, quatro de cinco shaders de sombra tiveram DXIL validado e pipeline criado em DirectX 12 e Vulkan. A cobertura de 90%, a meta de 30 FPS e a estabilidade dentro do jogo ainda estão em validação.
+
+## Compilar IVlime
+
+Com a toolchain Rust fixada no projeto e as ferramentas C++ do Visual Studio instaladas:
+
+```powershell
+cargo build --release --locked -p victory
+.\scripts\build-launcher.ps1
+Copy-Item .\target\release\victory.exe .\target\launcher\victory.exe
+```
+
+Abra `target\launcher\Foxhound.exe` e indique a pasta do jogo. A configuração das DLLs Vulkan está no [roteiro de validação](docs/rtx4060-validation.md).
+
+## Referências
+
+- Base do launcher, runtime e renderer. [FoxHound v0.8 (4349ab56)](https://github.com/readmet3xt-lab/foxhound/tree/4349ab56ef2dc87a183fb4826a6e9b1c3571df2b)
+- Correções de tradução e descritores para NVIDIA. [VIctory-NVIDIA (829188e9)](https://github.com/trustno1-coder/VIctory-NVIDIA/tree/829188e969ffd2907e5867c5d9aca29bd91cb1b6)
+- Projeto de origem da camada de compatibilidade. [VIctory](https://github.com/Marvisak/VIctory)
+- Camadas gráficas usadas pelo modo Vulkan. [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) · [DXVK](https://github.com/doitsujin/dxvk)
+
+## Documentação do FoxHound
+
+As instruções de download a seguir se referem à distribuição original do FoxHound. A licença e os créditos dos projetos de origem seguem abaixo.
 
 A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs an Xbox Series title
 natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
