@@ -35,6 +35,13 @@ Start
 4. Use the Gráficos tab to select DirectX 12 or Vulkan and set resolution, FPS, textures and DLSS. Press Jogar.
    "FSR do jogo" (experimental): the title's own FidelityFX upscaling, no Streamline needed, for AMD, Intel
    or NVIDIA cards without DLSS; inactive while DLSS is on.
+   "Predefinição" (above the tabs): Desempenho, Equilibrado or Qualidade sets the graphics lists for this card
+   in one click; any list can still be changed after.
+   "Ray tracing": off by default (an estimate of the indirect light takes its place for next to nothing). On
+   runs the title's own ray tracing as translated shaders: about 40 ms more a frame, experimental.
+   "Luz indireta" "Constante" and "Reflexos estimados" off are the lightest settings of that estimate.
+   "Verificar sistema" and "Limpar cache" (Avançado): what this PC has that the game needs; delete the
+   translated shaders and compiled pipelines (made again on the next start).
    "Espera por pipelines" (Avançado): how long a frame waits for pipelines still being compiled (default
    100 ms; the layer's own default is 500). Less waiting gives shorter hitches the first time a scene is
    seen, but objects can appear a moment later.

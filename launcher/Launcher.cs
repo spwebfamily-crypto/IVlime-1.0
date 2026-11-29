@@ -48,6 +48,8 @@ namespace Foxhound
     {
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        // 40: PF_AVX2_INSTRUCTIONS_AVAILABLE (the published layer is built for x86-64-v3).
+        [DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);
         [DllImport("dxgi.dll")] public static extern int CreateDXGIFactory1([In] ref Guid iid, out IDxgiFactory1 factory);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -459,7 +461,7 @@ namespace Foxhound
     {
         public static bool IsGraphics(Opt option)
         {
-            return "|backend|resolution|display|fps|textures|vram|dlss|fsr|framegen|ambient|".Contains("|" + option.Key + "|");
+            return "|backend|resolution|display|fps|textures|vram|dlss|fsr|framegen|raytracing|ambient|reflections|".Contains("|" + option.Key + "|");
         }
 
         public static Opt[] Options(Card card)
@@ -499,9 +501,15 @@ namespace Foxhound
                     card.Rtx50 ? new[] { "Desligada", "2×", "3× · experimental", "4× · experimental" }
                                : new[] { "Desligada", "2× · RTX 40 ou posterior" },
                     "Precisa de DLSS ativo e do agendamento de GPU acelerado por hardware no Windows."),
+                new Opt("raytracing", "Ray tracing", false, "off",
+                    new[] { "off", "on" }, new[] { "Desligado · luz estimada (recomendado)", "Ligado · experimental, muito pesado" },
+                    "O ray tracing do jogo roda como shaders traduzidos: ligado, custa cerca de 40 ms a mais por quadro (medido numa RX 7900 XTX) e ainda tem falhas. Desligado, uma estimativa da luz indireta ocupa o lugar dele quase sem custo."),
                 new Opt("ambient", "Luz indireta", false, "0.8",
-                    new[] { "0.6", "0.8", "1.0", "1.3", "1.6" }, new[] { "0,6 · mais escuro", "0,8 · padrão", "1,0", "1,3", "1,6 · mais claro" },
-                    "Ajusta a intensidade estimada da iluminação indireta em interiores e sombras."),
+                    new[] { "0.6", "0.8", "1.0", "1.3", "1.6", "constant:0.5" }, new[] { "0,6 · mais escuro", "0,8 · padrão", "1,0", "1,3", "1,6 · mais claro", "Constante · mais leve" },
+                    "Ajusta a intensidade estimada da iluminação indireta em interiores e sombras. \"Constante\" usa a mesma luz em todo lugar e pula os passes que a estimam: mais leve, menos fiel."),
+                new Opt("reflections", "Reflexos estimados", false, "1",
+                    new[] { "1", "0" }, new[] { "Ligados · padrão", "Desligados · mais leve" },
+                    "Onde os raios de reflexo não acham nada, usa a estimativa de luz no lugar do céu. Desligados, interiores podem refletir o céu, e um passe a menos roda por quadro."),
                 new Opt("profile", "Perfil de save", false, "1",
                     new[] { "1", "2", "3", "4" }, new[] { "Perfil 1", "Perfil 2", "Perfil 3", "Perfil 4" },
                     "Cada perfil guarda seu próprio progresso no diretório de dados do IVlime."),
@@ -512,6 +520,10 @@ namespace Foxhound
                     new[] { "500", "100", "16" },
                     new[] { "Completa · até 500 ms por quadro", "Equilibrada · até 100 ms", "Fluida · até 16 ms" },
                     "Quanto um quadro espera por pipelines ainda em compilação. Menos espera dá menos travadas na primeira vez que uma cena aparece, mas objetos podem surgir um instante depois. Passes de tela inteira esperam sempre."),
+                new Opt("texstage", "Carga de texturas", false, "16",
+                    new[] { "8", "16", "32" },
+                    new[] { "Suave · até 8 ms por quadro", "Padrão · até 16 ms por quadro", "Rápida · até 32 ms por quadro" },
+                    "Quanto de cada quadro vai para preparar e enviar texturas novas. Suave dá quadros mais estáveis em CPUs mais fracas, e as texturas chegam um pouco depois; Rápida carrega antes, com quadros mais longos ao entrar numa cena."),
                 new Opt("audit", "Auditoria de pipelines", false, "0",
                     new[] { "0", "1" }, new[] { "Desligada", "Registrar cobertura e tempo de quadro" },
                     "Registra pipelines solicitados e confirma a conclusão das listas de comandos na GPU."),
@@ -556,7 +568,8 @@ namespace Foxhound
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG",
             "VICTORY_PIPELINE_AUDIT", "DXVK_LOG_PATH", "VKD3D_SHADER_CACHE_PATH",
-            "VICTORY_PROCESS_PRIORITY", "VICTORY_FSR_PATH", "VICTORY_PIPELINE_WAIT_MS",
+            "VICTORY_PROCESS_PRIORITY", "VICTORY_FSR_PATH", "VICTORY_PIPELINE_WAIT_MS", "VICTORY_BVH_BUILDER",
+            "VICTORY_TEXTURE_STAGE_MS",
         };
 
         public static string Backend(Store s) { return s.Get("backend", "d3d12") == "vulkan" ? "vulkan" : "d3d12"; }
@@ -624,6 +637,9 @@ namespace Foxhound
             // models missing, ~19,600 waiting; off, as the layer's default, they load)
             if (textures == "ondemand") env["VICTORY_LEVELS_ON_DEMAND"] = "1";
             env["VICTORY_AMBIENT"] = s.Get("ambient", "0.8");
+            env["VICTORY_AMBIENT_SPECULAR"] = s.Get("reflections", "1") == "0" ? "0" : "1";
+            // The title's ray tracing: its structure builder runs (the estimate is off then, by itself).
+            if (s.Get("raytracing", "off") == "on") env["VICTORY_BVH_BUILDER"] = "1";
             env["VICTORY_DISPLAY"] = s.Get("display", "fullscreen");
             env["VICTORY_LAUNCHER_KEYS"] = "1";
             if (!File.Exists(ControlSet.FilePath)) new ControlSet().Save();
@@ -638,6 +654,8 @@ namespace Foxhound
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
             // Waiting for pipelines still being made, per frame (the layer's own default is 500 ms).
+            string texstage = s.Get("texstage", "16");
+            if (texstage == "8" || texstage == "16" || texstage == "32") env["VICTORY_TEXTURE_STAGE_MS"] = texstage;
             string pipewait = s.Get("pipewait", "100");
             if (pipewait == "500" || pipewait == "100" || pipewait == "16") env["VICTORY_PIPELINE_WAIT_MS"] = pipewait;
             // The runtime raises itself to "above normal" at startup unless told to stay as started.
@@ -739,7 +757,7 @@ namespace Foxhound
         }
 
         // Windows' hardware-accelerated GPU scheduling, which DLSS Frame Generation needs: 1 on, 0 off, -1 not known.
-        static int GpuScheduling()
+        public static int GpuScheduling()
         {
             try
             {
@@ -835,7 +853,9 @@ namespace Foxhound
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
             // (not "ondemand" under 11 GB any more: on 6-8 GB cards it left textures and faces missing)
             picks.Add(new KeyValuePair<string, string>("textures", "auto"));
+            picks.Add(new KeyValuePair<string, string>("raytracing", "off"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
+            picks.Add(new KeyValuePair<string, string>("reflections", "1"));
             if (generate) notes.Add("30 FPS com geração de quadros: 60 quadros por segundo são exibidos.");
             if (card.Laptop) notes.Add("GPU de notebook: ligue o notebook na tomada e use o modo de energia de desempenho; ela rende menos que a versão de mesa.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB de RAM: o PC testado tem 32 GB, e o jogo usa cerca de 48 GB de memória no total. O arquivo de paginação precisa cobrir o resto (Jogar avisa quando não consegue).", ram));
@@ -1405,6 +1425,8 @@ namespace Foxhound
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
         readonly TextBox gameBox, streamlineBox, vulkanBox, cacheBox, extraBox;
         readonly Label status;
+        readonly Button cacheButton;
+        readonly ToolTip tips = new ToolTip();
         readonly OptionsPanel panel, advancedPanel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
 
@@ -1526,8 +1548,26 @@ namespace Foxhound
             }
             if (!store.Has("textures_auto_v2")) { store.Set("textures_auto_v2", "1"); store.Save(); }
             TabControl tabs = new TabControl();
-            tabs.Location = new Point(x, 124);
-            tabs.Size = new Size(w, 400);
+            // Quick presets: one click sets the graphics lists together.
+            Label presetLabel = Theme.Label("Predefinição", Theme.Body, Theme.Text);
+            presetLabel.Location = new Point(x, 129);
+            string[][] presets = {
+                new[] { "performance", "Desempenho", "Menor custo: 1080p, upscaling em Desempenho, luz constante, sem reflexos estimados." },
+                new[] { "balanced", "Equilibrado", "O recomendado para esta placa, com a luz estimada." },
+                new[] { "quality", "Qualidade", "Imagem mais nítida: perfil Series X quando a placa permite, DLAA ou DLSS Qualidade." },
+            };
+            for (int n = 0; n < presets.Length; n++)
+            {
+                string which = presets[n][0], title = presets[n][1];
+                Button b = Theme.Button(title, false);
+                b.Location = new Point(x + 156 + n * 124, 122); b.Size = new Size(116, 30);
+                tips.SetToolTip(b, presets[n][2]);
+                b.Click += delegate { ApplyPreset(which, title); };
+                Controls.Add(b);
+            }
+            Controls.Add(presetLabel);
+            tabs.Location = new Point(x, 164);
+            tabs.Size = new Size(w, 440);
             tabs.Font = Theme.Body;
             TabPage graphics = new TabPage("Gráficos") { BackColor = Theme.Back, AutoScroll = true };
             TabPage advanced = new TabPage("Avançado") { BackColor = Theme.Back, AutoScroll = true };
@@ -1543,36 +1583,44 @@ namespace Foxhound
             cacheBox = PathRow(advanced, "Pasta do cache", tabX, 76, tabWidth, PickCache);
             advancedPanel = new OptionsPanel(store, card, false, tabWidth, true);
             advancedPanel.Location = new Point(tabX, 116);
+            // Below the advanced lists, however many there are.
+            int extraY = advancedPanel.Location.Y + advancedPanel.Height + 8;
             Label extraLabel = Theme.Label("Opções do runtime", Theme.Body, Theme.Text);
-            extraLabel.Location = new Point(tabX, 356);
+            extraLabel.Location = new Point(tabX, extraY + 4);
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
             extraBox.BackColor = Theme.Panel; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
             extraBox.Font = new Font("Consolas", 9f);
-            extraBox.Location = new Point(tabX + 156, 352); extraBox.Size = new Size(tabWidth - 156, 48);
+            extraBox.Location = new Point(tabX + 156, extraY); extraBox.Size = new Size(tabWidth - 156, 48);
             extraBox.AccessibleName = "Opções do runtime";
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
             extraBox.Enter += delegate { advancedPanel.Hint.Text = "Use uma opção NOME=valor por linha. Essas opções têm prioridade sobre as listas."; };
             extraBox.Leave += delegate { store.Set("extra", extraBox.Text.Replace("\r", "")); store.Save(); };
-            advanced.Controls.AddRange(new Control[] { advancedPanel, extraLabel, extraBox });
+            Button check = Theme.Button("Verificar sistema", false);
+            check.Location = new Point(tabX, extraY + 60); check.Size = new Size(150, 30);
+            check.Click += delegate { SystemCheck(); };
+            cacheButton = Theme.Button("Limpar cache", false);
+            cacheButton.Location = new Point(tabX + 160, extraY + 60); cacheButton.Size = new Size(190, 30);
+            cacheButton.Click += delegate { ClearCache(); };
+            advanced.Controls.AddRange(new Control[] { advancedPanel, extraLabel, extraBox, check, cacheButton });
 
             status = new Label();
             status.Font = Theme.Small; status.ForeColor = Theme.Accent;
-            status.Location = new Point(x, 532); status.Size = new Size(w, 28);
+            status.Location = new Point(x, 612); status.Size = new Size(w, 28);
             Button play = Theme.Button("Jogar", true);
-            play.Location = new Point(x, 564); play.Size = new Size(184, 40);
+            play.Location = new Point(x, 644); play.Size = new Size(184, 40);
             Button keys = Theme.Button("Controles", false);
-            keys.Location = new Point(x + 196, 567); keys.Width = 100;
+            keys.Location = new Point(x + 196, 647); keys.Width = 100;
             keys.Click += delegate { using (ControlsForm f = new ControlsForm(false)) f.ShowDialog(this); };
             play.Click += delegate { Play(); };
             Button shortcut = Theme.Button("Criar atalho", false);
-            shortcut.Location = new Point(x + 304, 567); shortcut.Width = 110;
+            shortcut.Location = new Point(x + 304, 647); shortcut.Width = 110;
             shortcut.Click += delegate { status.Text = MakeShortcut() ? "Atalho do IVlime criado na área de trabalho." : "Não foi possível criar o atalho."; };
             Button logs = Theme.Button("Logs", false);
-            logs.Location = new Point(x + 422, 567); logs.Width = 72;
+            logs.Location = new Point(x + 422, 647); logs.Width = 72;
             logs.Click += delegate { Directory.CreateDirectory(Store.LogDir); Process.Start("explorer.exe", "\"" + Store.LogDir + "\""); };
             Button quit = Theme.Button("Fechar", false);
-            quit.Location = new Point(x + w - 90, 567); quit.Width = 90;
+            quit.Location = new Point(x + w - 90, 647); quit.Width = 90;
             quit.Click += delegate { Close(); };
             Button recommend = Theme.Button("Ajustes recomendados", false);
             recommend.Location = new Point(x + w - 184, 20); recommend.Size = new Size(184, 34);
@@ -1581,7 +1629,7 @@ namespace Foxhound
                 if (Recommended.Ask(this, store, card, false)) { panel.Fill(); advancedPanel.Fill(); status.Text = "Ajustes recomendados aplicados."; }
             };
             Controls.AddRange(new Control[] { head, version, hardware, recommend, tabs, status, play, keys, shortcut, logs, quit });
-            ClientSize = new Size(w + 2 * x, 628);
+            ClientSize = new Size(w + 2 * x, 708);
             AcceptButton = play;
             ActiveControl = play;
             watch.Interval = 40;
@@ -1703,6 +1751,150 @@ namespace Foxhound
                 }
             }
             if (!store.Has("dlss")) store.Set("dlss", "off");
+        }
+
+        // A quick preset: the graphics lists set together for this card (what DLSS or FSR, the console
+        // profile and the light's stand-in cost), then shown. The API, display, VRAM limit and the
+        // advanced lists stay as they are.
+        void ApplyPreset(string which, string title)
+        {
+            bool dlss = Settings.DlssUsable(store, card);
+            bool roomy = card.Gb >= 11 && card.Class != 0;
+            bool generate = dlss && card.DlssFrameGen && card.Gb >= 5.5 && Recommended.GpuScheduling() != 0;
+            store.Set("raytracing", "off");
+            store.Set("textures", "auto");
+            store.Set("fps", "title");
+            if (which == "performance")
+            {
+                store.Set("resolution", "1080");
+                store.Set("dlss", dlss ? "performance" : "off");
+                store.Set("fsr", dlss ? "off" : "performance");
+                store.Set("framegen", generate ? "1" : "0");
+                store.Set("ambient", "constant:0.5");
+                store.Set("reflections", "0");
+                store.Set("pipewait", "16");
+                store.Set("texstage", "8");
+            }
+            else if (which == "quality")
+            {
+                store.Set("resolution", roomy ? "1440" : "1080");
+                store.Set("dlss", dlss ? (roomy ? "dlaa" : "quality") : "off");
+                store.Set("fsr", "off");
+                store.Set("framegen", "0");
+                store.Set("ambient", "0.8");
+                store.Set("reflections", "1");
+                store.Set("pipewait", "500");
+                store.Set("texstage", "32");
+            }
+            else
+            {
+                store.Set("resolution", roomy ? "1440" : "1080");
+                store.Set("dlss", dlss ? (card.Class == 1 && roomy ? "balanced" : "quality") : "off");
+                store.Set("fsr", dlss ? "off" : "quality");
+                store.Set("framegen", generate ? "1" : "0");
+                store.Set("ambient", "0.8");
+                store.Set("reflections", "1");
+                store.Set("pipewait", "100");
+                store.Set("texstage", "16");
+            }
+            store.Save();
+            panel.Fill();
+            advancedPanel.Fill();
+            status.Text = "Predefinição \"" + title + "\" aplicada. Ajuste qualquer opção abaixo se quiser.";
+        }
+
+        // What this PC has that the game needs, each line marked OK or with what to do.
+        void SystemCheck()
+        {
+            StringBuilder t = new StringBuilder();
+            Action<bool, string> line = delegate(bool good, string text) { t.Append(good ? "✔  " : "✖  ").Append(text).Append("\n"); };
+            line(card.Gb >= 6, card.Gb > 0
+                ? string.Format("Placa de vídeo: {0}, {1:0.#} GB{2}", card.Name, card.Gb, card.Gb < 6 ? " (menos de 6 GB: espere texturas lentas)" : "")
+                : "Placa de vídeo não identificada.");
+            bool avx2 = false;
+            try { avx2 = Native.IsProcessorFeaturePresent(40); } catch (Exception) { }
+            line(avx2, avx2 ? "Processador com AVX2." : "O processador não tem AVX2: a versão publicada do runtime não roda nele.");
+            line(Environment.ProcessorCount >= 12, string.Format("{0} threads de processador{1}.", Environment.ProcessorCount,
+                Environment.ProcessorCount >= 12 ? "" : " (testado com 16: cenas movimentadas ficam abaixo de 30 FPS)"));
+            string memory = MemoryCheck.Warning();
+            line(memory == null, memory == null
+                ? string.Format("Memória: {0:0} GB de RAM e arquivo de paginação suficientes.", Math.Ceiling(MemoryCheck.RamGb()))
+                : "Memória virtual curta: deixe o arquivo de paginação gerenciado pelo sistema (o jogo usa até cerca de 48 GB).");
+            int scheduling = Recommended.GpuScheduling();
+            line(scheduling != 0, scheduling == 1 ? "Agendamento de GPU acelerado por hardware ligado."
+                : scheduling == 0 ? "Agendamento de GPU acelerado por hardware desligado: a geração de quadros precisa dele."
+                : "Agendamento de GPU acelerado por hardware: não foi possível ler.");
+            string exe = store.Get("game_exe", "");
+            line(exe.Length > 0 && File.Exists(exe), exe.Length > 0 && File.Exists(exe) ? "Pasta do jogo: " + Path.GetDirectoryName(exe) : "Pasta do jogo não escolhida.");
+            if (card.Nvidia)
+                line(Settings.StreamlineDir(store).Length > 0, Settings.StreamlineDir(store).Length > 0
+                    ? "NVIDIA Streamline encontrado: DLSS disponível no DirectX 12."
+                    : "NVIDIA Streamline não configurado: sem DLSS (aba Avançado).");
+            if (Settings.Backend(store) == "vulkan")
+            {
+                string[] dlls = { "d3d12.dll", "d3d12core.dll", "dxgi.dll" };
+                bool all = Array.TrueForAll(dlls, delegate(string d) { return File.Exists(Path.Combine(VulkanDirectory, d)); });
+                line(all, all ? "Runtime Vulkan encontrado." : "Runtime Vulkan incompleto em " + VulkanDirectory + ".");
+            }
+            try
+            {
+                string root = Path.GetPathRoot(CacheBase());
+                double free = new DriveInfo(root).AvailableFreeSpace / 1073741824.0;
+                line(free >= 20, string.Format("Espaço livre na unidade do cache ({0}): {1:0} GB{2}", root, free, free >= 20 ? "" : " (deixe ao menos 20 GB)"));
+            }
+            catch (Exception) { }
+            MessageBox.Show(this, t.ToString(), "Verificar sistema", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        // The folder whose backend folders ("d3d12", "vulkan") hold the caches.
+        string CacheBase()
+        {
+            string chosen = Settings.CacheDir(store);
+            return chosen.Length > 0 ? chosen : Settings.DefaultCacheDir;
+        }
+
+        // Deletes the translated shaders and compiled pipelines of both APIs (only the layer's own
+        // backend folders, never the folder chosen for them), after asking; they are made again.
+        void ClearCache()
+        {
+            if (game != null)
+            {
+                status.Text = "Feche o jogo antes de limpar o cache.";
+                return;
+            }
+            string[] folders = { Path.Combine(CacheBase(), "d3d12"), Path.Combine(CacheBase(), "vulkan") };
+            long bytes = 0;
+            Cursor = Cursors.WaitCursor;
+            foreach (string f in folders)
+            {
+                if (!Directory.Exists(f)) continue;
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories))
+                    {
+                        try { bytes += new FileInfo(file).Length; } catch (IOException) { }
+                    }
+                }
+                catch (Exception) { }
+            }
+            Cursor = Cursors.Default;
+            if (bytes == 0)
+            {
+                status.Text = "O cache já está vazio.";
+                return;
+            }
+            string question = string.Format(
+                "Apagar {0:0.0} GB de shaders traduzidos e pipelines compilados em {1}?\n\n" +
+                "Eles são feitos de novo na próxima partida: a tradução leva de 2 a 5 minutos, e as primeiras cenas travam até os pipelines voltarem.",
+                bytes / 1073741824.0, CacheBase());
+            if (MessageBox.Show(this, question, "Limpar cache", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            int failed = 0;
+            foreach (string f in folders)
+            {
+                if (!Directory.Exists(f)) continue;
+                try { Directory.Delete(f, true); } catch (Exception) { failed++; }
+            }
+            status.Text = failed == 0 ? "Cache apagado. Ele é refeito na próxima partida." : "Parte do cache não pôde ser apagada (algum arquivo em uso).";
         }
 
         // The folder of the translated shaders and pipelines (several GB): another drive when C: is full.
