@@ -1429,22 +1429,29 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
-    let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
+    let raw = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
-    let source = if bc != 0 && options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
+    let packed = if bc != 0 && options & ZLIB != 0 {
+        let mut packed = scratch(request.intermediate_size as usize);
+        let n = inflate(&raw, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
         packed.truncate(n);
-        Cow::Owned(packed)
+        Some(packed)
     } else {
-        source
+        None
     };
+    let source: &[u8] = packed.as_deref().unwrap_or(&raw[..]);
     into_destination(request, size, |out| match tables {
-        Some(tables) => bcpack::decode(bc, &source, out, tables)
+        Some(tables) => bcpack::decode(bc, source, out, tables)
             .map(|()| out.len())
             .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        None => inflate(source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
+    if let Some(packed) = packed {
+        give_back(packed);
+    }
+    if let Cow::Owned(raw) = raw {
+        give_back(raw);
+    }
     tracing::trace!(
         options = format_args!("{options:#x}"),
         offset = request.offset,
@@ -1550,9 +1557,50 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(Cow::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = scratch(size);
     read_into(request, &mut bytes)?;
     Ok(Cow::Owned(bytes))
+}
+
+/// Buffers a worker keeps for its next requests ([`scratch`]): at most two, of 8 MiB at
+/// most each (16 workers: 256 MiB at worst, far less as the title's requests mostly are).
+const SPARE_BUFFERS: usize = 2;
+const SPARE_MOST: usize = 8 << 20;
+
+thread_local! {
+    static SPARE: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `len` zeroed bytes, in a buffer this worker used before when it has one: a new
+/// allocation of a large one is a fresh mapping each time, every 4 KiB page of it a
+/// fault, under the address-space lock the title's own mapping calls wait for, in a
+/// scene's first seconds when the requests come by the thousand.
+fn scratch(len: usize) -> Vec<u8> {
+    let reused = SPARE.with_borrow_mut(|spare| {
+        let at = spare.iter().position(|b| b.capacity() >= len)?;
+        Some(spare.swap_remove(at))
+    });
+    let mut bytes = reused.unwrap_or_default();
+    bytes.clear();
+    bytes.resize(len, 0);
+    bytes
+}
+
+/// Keeps `bytes` for this worker's next [`scratch`], if it is not too large and there
+/// is room (else it is freed).
+fn give_back(bytes: Vec<u8>) {
+    if bytes.capacity() > SPARE_MOST {
+        return;
+    }
+    SPARE.with_borrow_mut(|spare| {
+        if spare.len() < SPARE_BUFFERS {
+            spare.push(bytes);
+        } else if let Some(smallest) = spare.iter_mut().min_by_key(|b| b.capacity())
+            && smallest.capacity() < bytes.capacity()
+        {
+            *smallest = bytes;
+        }
+    });
 }
 
 /// Nanoseconds workers spent reading files, for the debug summary.
