@@ -338,9 +338,34 @@ namespace Foxhound
         public string Name = "";
         public double Gb;   // 0: not found
         public bool Nvidia { get { return Name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; } }
-        // DLSS Multi Frame Generation (3x, 4x): GeForce RTX 50 cards.
-        public bool DlssFrameGen { get { return Nvidia && Regex.IsMatch(Name, @"RTX\s*[45]0\d\d"); } }
-        public bool Rtx50 { get { return Nvidia && System.Text.RegularExpressions.Regex.IsMatch(Name, @"RTX\s*50\d\d"); } }
+        // "NVIDIA GeForce RTX 3070 Ti Laptop GPU": series 30, model 70, Ti, laptop. Only GeForce names count:
+        // "Quadro RTX 5000" (a Turing card) and "RTX 2000 Ada" are not series 50 or 20. 0: not a GeForce RTX.
+        Match Geforce { get { return Regex.Match(Name, @"GeForce\s+RTX\s*(\d\d)(\d\d)\s*(Ti|SUPER)?", RegexOptions.IgnoreCase); } }
+        public int Series { get { Match m = Geforce; return Nvidia && m.Success ? int.Parse(m.Groups[1].Value) : 0; } }
+        public int Model { get { Match m = Geforce; return Nvidia && m.Success ? int.Parse(m.Groups[2].Value) : 0; } }
+        public bool TiOrSuper { get { return Geforce.Groups[3].Success; } }
+        public bool Laptop { get { return Name.IndexOf("Laptop", StringComparison.OrdinalIgnoreCase) >= 0 || Name.IndexOf("Mobile", StringComparison.OrdinalIgnoreCase) >= 0; } }
+        // DLSS Frame Generation: GeForce RTX 40 and later; Multi Frame Generation (3x, 4x): RTX 50.
+        public bool DlssFrameGen { get { return Series >= 40; } }
+        public bool Rtx50 { get { return Series == 50; } }
+
+        // How much the card can draw, as a class: 0 entry (RTX 3050, 3060, 2060, 2070, 4050, 4060, 5050),
+        // 1 middle (3060 Ti, 3070, 2080, 4060 Ti, 5060), 2 upper (3080 and up, 4070 and up, 5070 and up);
+        // a laptop's one lower. -1: not a GeForce RTX (another vendor, or unknown). A rule of thumb from the
+        // cards' relative speed, not measured with this layer.
+        public int Class
+        {
+            get
+            {
+                int series = Series, model = Model;
+                if (series == 0) return -1;
+                int c;
+                if (series == 20) c = model >= 80 ? 1 : 0;
+                else if (series == 30) c = model >= 80 ? 2 : model >= 70 || (model == 60 && TiOrSuper) ? 1 : 0;
+                else c = model >= 70 ? 2 : model >= 60 && (series >= 50 || TiOrSuper) ? 1 : 0;
+                return Laptop ? Math.Max(0, c - 1) : c;
+            }
+        }
         public bool Amd { get { return Name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 || Name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0; } }
 
         public static Card Detect()
@@ -713,14 +738,6 @@ namespace Foxhound
             catch (Exception) { }
         }
 
-        // 20, 30, 40, 50 for a GeForce RTX card of that series; 0: another card.
-        static int RtxSeries(Card card)
-        {
-            if (!card.Nvidia) return 0;
-            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(card.Name, @"RTX\s*(\d\d)\d\d");
-            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
-        }
-
         // Windows' hardware-accelerated GPU scheduling, which DLSS Frame Generation needs: 1 on, 0 off, -1 not known.
         static int GpuScheduling()
         {
@@ -744,40 +761,48 @@ namespace Foxhound
             double ram = MemoryCheck.RamGb();
             int threads = Environment.ProcessorCount;
             found = string.Format("Placa de vídeo: {0}\nMonitor: {1}\nRAM: {2}\nCPU: {3} threads",
-                card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found",
-                width > 0 ? string.Format("{0} x {1}{2}", width, height, hz > 1 ? ", " + hz + " Hz" : "") : "not found",
+                card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "não encontrada",
+                width > 0 ? string.Format("{0} x {1}{2}", width, height, hz > 1 ? ", " + hz + " Hz" : "") : "não encontrado",
                 // (Windows reports a little less than is installed: 31.2 of 32 GB.)
-                ram > 0 ? string.Format("{0:0} GB", Math.Ceiling(ram)) : "not found",
+                ram > 0 ? string.Format("{0:0} GB", Math.Ceiling(ram)) : "não encontrada",
                 threads);
             List<KeyValuePair<string, string>> picks = new List<KeyValuePair<string, string>>();
             // The console profile and the output: by the card's memory, then by the monitor.
             string res = store.Get("resolution", "1440");
-            if (card.Gb <= 0) notes.Add("No graphics card was found: the resolution is left as it is.");
+            if (card.Gb <= 0) notes.Add("Nenhuma placa de vídeo foi encontrada: a resolução fica como está.");
             else if (card.Gb < 11)
             {
                 res = "1080";
                 notes.Add("O perfil Series S é sugerido para GPUs com menos de 11 GB de VRAM.");
             }
-            else if (card.Gb >= 15.5 && height >= 2160)
+            else if (card.Class == 0)
+            {
+                // Memory enough for the Series X profile, not the speed (RTX 3060 12 GB, 2060 12 GB).
+                res = "1080";
+                notes.Add("GPU de entrada com bastante VRAM (como a RTX 3060 de 12 GB): o perfil Series S é sugerido pela velocidade da placa, não pela memória.");
+            }
+            else if (card.Gb >= 15.5 && height >= 2160 && card.Class != 1)
             {
                 res = "4k";
-                notes.Add("4K monitor and 16 GB or more of card memory: 4K output with DLSS Performance (scene at 1080p). Not tested on the development PC, which has a 1440p monitor.");
+                notes.Add("Monitor 4K e 16 GB ou mais de VRAM: saída em 4K com DLSS Desempenho (cena em 1080p). Não testado no PC de desenvolvimento, que tem monitor 1440p.");
             }
             else
             {
                 res = "1440";
-                if (height > 0 && height < 1440) notes.Add(string.Format("The monitor is {0} x {1}: the 1440p picture is scaled to it.", width, height));
-                else if (height >= 2160) notes.Add("4K monitor, but under 16 GB of card memory: 1440p, scaled to the monitor.");
+                if (height > 0 && height < 1440) notes.Add(string.Format("O monitor é {0} x {1}: a imagem 1440p é ajustada a ele.", width, height));
+                else if (height >= 2160) notes.Add("Monitor 4K, mas menos de 16 GB de VRAM: 1440p, ajustado ao monitor.");
             }
             picks.Add(new KeyValuePair<string, string>("resolution", res));
             // DLSS: the scene's size. The processor is the limit on the tested PC, so the sharper modes cost little.
             bool usable = Settings.DlssUsable(store, card);
-            int series = RtxSeries(card);
+            int series = card.Series;
             bool generate = false;
             if (usable)
             {
                 // (7.5, not 8: DXGI reports an 8 GB card as a little under 8 when the registry has no figure)
-                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : card.Gb > 0 && card.Gb < 7.5 ? "balanced" : "quality"));
+                // A middle-class card on a Series X profile (RTX 3070, 4060 Ti 16 GB) gets the lighter scene.
+                bool lighter = (card.Gb > 0 && card.Gb < 7.5) || (card.Class == 1 && res == "1440");
+                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : lighter ? "balanced" : "quality"));
                 picks.Add(new KeyValuePair<string, string>("fsr", "off"));
                 // Frame Generation: RTX 40 and later, with memory to spare and GPU scheduling on. The Series S
                 // profile leaves room for it from 6 GB (README: a 6 GB VRAM limit, Series S, DLSS Quality, FG on,
@@ -790,13 +815,15 @@ namespace Foxhound
                     if (card.Gb < fgNeed) notes.Add(res == "1080"
                         ? "A geração de quadros fica desligada abaixo de 6 GB de VRAM: ela precisa de memória própria."
                         : "A geração de quadros fica desligada abaixo de 10 GB de VRAM nos perfis Series X: ela precisa de memória própria.");
-                    else if (scheduling == 0) notes.Add("Frame Generation is left off: turn on \"Hardware-accelerated GPU scheduling\" in Windows (Settings, System, Display, Graphics, Default graphics settings), restart Windows, then press this button again.");
+                    else if (scheduling == 0) notes.Add("A geração de quadros fica desligada: ative \"Agendamento de GPU acelerado por hardware\" no Windows (Configurações, Sistema, Tela, Elementos gráficos, Configurações padrão), reinicie o Windows e use este botão de novo.");
                     else
                     {
                         generate = true;
-                        if (hz > 1 && hz < 60) notes.Add(string.Format("The monitor runs at {0} Hz: of Frame Generation's 60 frames a second it shows {0}.", hz));
+                        if (hz > 1 && hz < 60) notes.Add(string.Format("O monitor funciona a {0} Hz: dos 60 quadros por segundo da geração de quadros, ele mostra {0}.", hz));
                     }
                 }
+                else if (series >= 20)
+                    notes.Add("A geração de quadros do DLSS exige RTX 40 ou posterior: nas RTX 20 e 30 o FPS exibido é o renderizado, e o DLSS Super Resolution é o que reduz o custo da GPU.");
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
@@ -809,9 +836,10 @@ namespace Foxhound
             // (not "ondemand" under 11 GB any more: on 6-8 GB cards it left textures and faces missing)
             picks.Add(new KeyValuePair<string, string>("textures", "auto"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
-            if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
-            if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
-            if (threads < 12) notes.Add(string.Format("{0} processor threads (tested: 16): the processor is the limit in busy scenes, expect under 30 fps there.", threads));
+            if (generate) notes.Add("30 FPS com geração de quadros: 60 quadros por segundo são exibidos.");
+            if (card.Laptop) notes.Add("GPU de notebook: ligue o notebook na tomada e use o modo de energia de desempenho; ela rende menos que a versão de mesa.");
+            if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB de RAM: o PC testado tem 32 GB, e o jogo usa cerca de 48 GB de memória no total. O arquivo de paginação precisa cobrir o resto (Jogar avisa quando não consegue).", ram));
+            if (threads < 12) notes.Add(string.Format("{0} threads de processador (testado: 16): o processador é o limite em cenas movimentadas, espere menos de 30 FPS nelas.", threads));
             return picks;
         }
 
@@ -980,6 +1008,8 @@ namespace Foxhound
             if ((o.Key == "dlss" || o.Key == "framegen") && !Settings.DlssUsable(store, card))
                 more = Settings.Backend(store) == "vulkan" ? " Disponível com DirectX 12."
                     : !card.Nvidia && card.Gb > 0 ? " GPU NVIDIA não detectada." : " Escolha a pasta Streamline na aba Avançado.";
+            else if (o.Key == "framegen" && !card.DlssFrameGen && card.Series > 0)
+                more = " Esta placa não tem: a geração de quadros do DLSS existe a partir da RTX 40.";
             Hint.Text = o.Hint + more;
         }
 
@@ -1486,8 +1516,9 @@ namespace Foxhound
             Label hardware = Theme.Label(card.Gb > 0 ? card.Name + " · " + card.Gb.ToString("0.#") + " GB de VRAM" : "GPU não identificada", Theme.Small, Theme.Dim);
             hardware.Location = new Point(x, 54);
             gameBox = PathRow(this, "Pasta do jogo", x, 84, w, PickGame);
-            if (card.Gb > 0 && card.Gb < 11)
+            if (card.Gb > 0 && (card.Gb < 11 || card.Class == 0))
             {
+                // Under 11 GB, or an entry-class card with more (RTX 3060 12 GB): the Series S profile.
                 if (!store.Has("resolution")) store.Set("resolution", "1080");
                 // Textures stay "auto": on demand left the opening's textures and models missing on 6-8 GB cards.
                 // Installs whose first start set "ondemand" by this rule are moved back once.
