@@ -1663,7 +1663,13 @@ namespace Foxhound
             {
                 if (string.IsNullOrEmpty(guess) || !Directory.Exists(guess)) continue;
                 string found = InterposerFolder(guess, 3);
-                if (found != null) { store.Set("streamline_dir", found); return; }
+                if (found != null)
+                {
+                    store.Set("streamline_dir", found);
+                    // As when the folder is chosen by hand, unless a DLSS mode was chosen already.
+                    if (!store.Has("dlss")) store.Set("dlss", "quality");
+                    return;
+                }
             }
             if (!store.Has("dlss")) store.Set("dlss", "off");
         }
@@ -1821,7 +1827,7 @@ namespace Foxhound
                     if (total == 0) total = 25758;
                     int last = 0;
                     Stage("Translating the title's shaders", "Once per version of Foxhound and set of switches: a few minutes.", -1, 0);
-                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe) + "\" --jobs " + jobs, toolEnv, prepLog, delegate(string line)
+                    int code = RunTool("shaders \"" + Path.GetDirectoryName(exe).TrimEnd('\\') + "\" --jobs " + jobs, toolEnv, prepLog, delegate(string line)
                     {
                         Match m = Regex.Match(line, @"^(\d+) shaders in the cache");
                         if (!m.Success) return;

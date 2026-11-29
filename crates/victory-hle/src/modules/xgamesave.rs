@@ -213,7 +213,11 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         if file.ends_with(".new") {
-            std::fs::remove_dir_all(entry.path())?;
+            // A folder another program holds open (an antivirus, an indexer)
+            // is left for the next look: failing here hid the whole save.
+            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                tracing::warn!(path = %entry.path().display(), error = %e, "an unfinished save version is left");
+            }
         } else if let Some(n) = version_number(&file) {
             highest = highest.max(n);
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -231,7 +235,11 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
             continue;
         };
         for old in &committed[at + 1..] {
-            std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
+            // As above: an older version that cannot go yet costs nothing.
+            let old = dir.join(format!("v{old}"));
+            if let Err(e) = std::fs::remove_dir_all(&old) {
+                tracing::warn!(path = %old.display(), error = %e, "an older save version is left");
+            }
         }
         return Ok(Some(Version {
             dir: version,
@@ -967,17 +975,38 @@ impl Drop for Turn {
     }
 }
 
-/// The update is written on a worker, not the title's thread: each blob is
-/// flushed to the disk (`sync_all`) before the manifest and the rename, 10 to
-/// 200 ms that an autosave or checkpoint held the calling thread for. The
-/// worker has its own copy (the title may close the handle once this
-/// returns). `VICTORY_SAVE_SYNC=1`: on the calling thread, as before.
+/// Waits (10 s at most) for every submission handed to a worker to be
+/// written: called before the process ends (the title's `exit`, its
+/// `TerminateProcess` of itself, the end of a suspended title), so that a
+/// save submitted just before quitting is on the disk. Returns at once when
+/// none is pending.
+pub fn wait_for_saves() {
+    let (lock, turn) = &SUBMITS;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut order = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while order.1 < order.0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            tracing::warn!(pending = order.0 - order.1, "the process ends with saves still being written");
+            return;
+        }
+        order = turn.wait_timeout(order, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+}
+
+/// `VICTORY_SAVE_ASYNC=1`: the update is written on a worker, not the
+/// title's thread (each blob is flushed to the disk, `sync_all`, before the
+/// manifest and the rename: 10 to 200 ms an autosave or checkpoint holds the
+/// calling thread for). The worker has its own copy (the title may close the
+/// handle once this returns). Off by default: reads, deletes and listings of
+/// containers do not wait for a pending write yet, so a title that reads or
+/// deletes right after submitting would see the old state.
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    static SYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ASYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let Some(update) = get(update) else {
         return xasync::finished(block, (&raw const SUBMIT).cast(), E_INVALIDARG);
     };
-    if *SYNC.get_or_init(|| std::env::var_os("VICTORY_SAVE_SYNC").is_some_and(|v| v == "1")) {
+    if !*ASYNC.get_or_init(|| std::env::var_os("VICTORY_SAVE_ASYNC").is_some_and(|v| v == "1")) {
         return xasync::finished(block, (&raw const SUBMIT).cast(), update.submit());
     }
     let owned = update.clone();

@@ -26,7 +26,12 @@ pub fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         ".{name}.{}.{sequence}.tmp",
         std::process::id()
     ));
-    std::fs::write(&staging, bytes)?;
+    // A write that fails part way (a full disk) leaves no staging file:
+    // their names differ per launch, so each such launch would add one.
+    if let Err(error) = std::fs::write(&staging, bytes) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
     if let Err(error) = std::fs::rename(&staging, path) {
         let _ = std::fs::remove_file(&staging);
         return Err(error);

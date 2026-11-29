@@ -548,6 +548,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // A save submitted just before is written first.
+    super::xgamesave::wait_for_saves();
     // Compiled host pipelines kept for the next run.
     #[cfg(windows)]
     victory_gpu::pipeline::save_pipeline_cache();

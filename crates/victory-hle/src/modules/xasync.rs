@@ -700,11 +700,23 @@ pub fn XAsyncGetStatus(block: *mut AsyncBlock, wait: bool) -> HRESULT {
     if block.is_null() {
         return E_INVALIDARG;
     }
-    if wait && let Some(call) = call(block) {
-        let done = lock(&call.done);
-        drop(call.finished.wait_while(done, |d| !*d));
+    // A call that fails or has no result is let go (`release`) a moment
+    // before its status is written, and a call begun is filed a moment after
+    // its status reads E_PENDING: a waiter that looked in between found no
+    // call and would answer E_PENDING. It looks again (100 ms at most, for a
+    // block no call was ever begun on).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    loop {
+        if wait && let Some(call) = call(block) {
+            let done = lock(&call.done);
+            drop(call.finished.wait_while(done, |d| !*d));
+        }
+        let hr = status(block);
+        if !wait || hr != E_PENDING || std::time::Instant::now() >= deadline {
+            return hr;
+        }
+        std::thread::yield_now();
     }
-    status(block)
 }
 
 pub fn XAsyncGetResultSize(block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
@@ -835,55 +847,90 @@ pub fn finished_with(
 
 /// Like [`finished_with`], but the result comes from `work`, run on a
 /// thread of ours; the call stays pending until it returns (a dialog, say).
+///
+/// The state is shared with the worker (an `Arc`), so a call cancelled while
+/// the work runs frees nothing the worker still uses; `over`, under its lock,
+/// says who ended the call: once a cancel has, the worker leaves the block
+/// alone (the title may have begun another call on it). The result is set
+/// before the worker completes the call and read without that lock, so a
+/// completion routine run on the worker's thread may take it at once.
 pub fn pending_with(
     block: *mut AsyncBlock,
     identity: *const c_void,
     work: impl FnOnce() -> Result<Vec<u8>, HRESULT> + Send + 'static,
 ) -> HRESULT {
-    type Data = Mutex<(Option<Box<dyn FnOnce() -> Result<Vec<u8>, HRESULT> + Send>>, Vec<u8>)>;
+    type Work = Box<dyn FnOnce() -> Result<Vec<u8>, HRESULT> + Send>;
+    struct Data {
+        work: Mutex<Option<Work>>,
+        over: Mutex<bool>,
+        result: std::sync::OnceLock<Vec<u8>>,
+    }
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
-        // SAFETY: the runtime passes valid provider data; the context is the
-        // boxed state until cleanup frees it.
+        // SAFETY: the runtime passes valid provider data; the context is our
+        // reference to the shared state until cleanup lets it go.
         let data = unsafe { &*data };
-        let state = data.context.cast::<Data>();
+        let state = data.context.cast::<Data>().cast_const();
         match op {
-            // SAFETY: boxed in `pending_with`; nothing runs after cleanup.
-            OP_CLEANUP => drop(unsafe { Box::from_raw(state) }),
+            // SAFETY: made by `Arc::into_raw` in `pending_with`; nothing of
+            // the runtime's runs after cleanup.
+            OP_CLEANUP => drop(unsafe { Arc::from_raw(state) }),
+            OP_CANCEL => {
+                // SAFETY: as above, before cleanup.
+                *unsafe { &*state }.over.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            }
             OP_BEGIN => {
-                // SAFETY: as above; cleanup waits for completion.
-                let work = unsafe { &*state }.lock().unwrap_or_else(|e| e.into_inner()).0.take();
-                let (block, state) = (data.block as usize, state as usize);
+                // SAFETY: as above; the worker takes a reference of its own.
+                let shared = unsafe {
+                    Arc::increment_strong_count(state);
+                    Arc::from_raw(state)
+                };
+                let work = shared.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let block = data.block as usize;
                 std::thread::spawn(move || {
-                    let result = work.map_or(Err(E_ABORT), |work| work());
-                    let (hr, len) = match &result {
-                        Ok(bytes) => (S_OK, bytes.len()),
-                        Err(hr) => (*hr, 0),
+                    // A panic in the work fails the call (E_FAIL) instead
+                    // of leaving the title waiting for it forever.
+                    const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
+                    let result = work.map_or(Err(E_ABORT), |work| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(Err(E_FAIL))
+                    });
+                    let (hr, len) = match result {
+                        Ok(bytes) => {
+                            let len = bytes.len();
+                            let _ = shared.result.set(bytes);
+                            (S_OK, len)
+                        }
+                        Err(hr) => (hr, 0),
                     };
-                    if let Ok(bytes) = result {
-                        // SAFETY: the call is pending, so its state lives.
-                        let state = unsafe { &*(state as *const Data) };
-                        state.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
+                    let mut over = shared.over.lock().unwrap_or_else(|e| e.into_inner());
+                    if *over {
+                        return;
                     }
+                    *over = true;
+                    // (A cancel waits at `over` until the call is complete.)
                     XAsyncComplete(block as *mut AsyncBlock, hr, len);
+                    drop(over);
                 });
             }
             // SAFETY: as above; the runtime checked the buffer's size.
             OP_GET_RESULT => unsafe {
-                let state = (*state).lock().unwrap_or_else(|e| e.into_inner());
-                data.buffer
-                    .cast::<u8>()
-                    .copy_from(state.1.as_ptr(), state.1.len());
+                if let Some(bytes) = (*state).result.get() {
+                    data.buffer.cast::<u8>().copy_from(bytes.as_ptr(), bytes.len());
+                }
             },
             _ => {}
         }
         S_OK
     }
-    let state: Box<Data> = Box::new(Mutex::new((Some(Box::new(work)), Vec::new())));
-    let context = Box::into_raw(state);
+    let state = Arc::new(Data {
+        work: Mutex::new(Some(Box::new(work))),
+        over: Mutex::new(false),
+        result: std::sync::OnceLock::new(),
+    });
+    let context = Arc::into_raw(state).cast_mut();
     let hr = XAsyncBegin(block, context.cast(), identity, std::ptr::null(), Some(provider));
     if hr < 0 {
         // SAFETY: refused before the call existed; still ours.
-        drop(unsafe { Box::from_raw(context) });
+        drop(unsafe { Arc::from_raw(context.cast_const()) });
     }
     hr
 }

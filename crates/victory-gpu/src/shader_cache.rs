@@ -153,6 +153,9 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 struct Translate<F> {
     translate: F,
     ran: AtomicBool,
+    /// The translation itself succeeded (what failed after it, if anything,
+    /// was writing the entry).
+    translated: AtomicBool,
 }
 
 impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
@@ -166,6 +169,7 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
         self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[32..]).map_err(anyhow::Error::msg)?;
+        self.translated.store(true, Ordering::Relaxed);
         Ok(encode(&shader))
     }
 }
@@ -180,11 +184,23 @@ fn cached(
     let converter = Translate {
         translate,
         ran: AtomicBool::new(false),
+        translated: AtomicBool::new(false),
     };
     for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
+        let path = match cache.get_or_convert(&converter, &input) {
+            Ok(path) => path,
+            // The cache could not be written (a full disk, a folder another
+            // program holds): the shader still translates, only not kept.
+            Err(e) if converter.translated.load(Ordering::Relaxed) => {
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(error = %format!("{e:#}"), "a translated shader was not written to the cache (said once)");
+                }
+                MISSES.fetch_add(1, Ordering::Relaxed);
+                return (converter.translate)(container);
+            }
+            Err(e) => return Err(format!("{e:#}")),
+        };
         if let Some(shader) = std::fs::read(&path).ok().and_then(|b| decode(&b)) {
             let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
                 (&MISSES, "translated and cached")

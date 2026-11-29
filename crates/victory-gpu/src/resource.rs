@@ -3042,9 +3042,11 @@ fn host_texture_as(
     }
     if let Some(t) = &texture {
         // What every frame draws into keeps the card before the textures do.
+        // (Not a reserved texture: its memory is the tile heaps', and D3D12
+        // takes priorities only of heaps and committed resources.)
         if pc {
             crate::host::residency_priority(&host.device, t, crate::host::RESIDENCY_LOW);
-        } else if d.flags & (TARGET | DEPTH | UNORDERED) != 0 {
+        } else if !reserved && d.flags & (TARGET | DEPTH | UNORDERED) != 0 {
             crate::host::residency_priority(&host.device, t, crate::host::RESIDENCY_HIGH);
         }
         if pc {
