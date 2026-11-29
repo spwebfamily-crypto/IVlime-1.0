@@ -1,9 +1,9 @@
-# Builds the launcher (launcher\Launcher.cs) into target\launcher\Foxhound.exe with the C# compiler of the
+# Builds the launcher (launcher\Launcher.cs) into target\launcher\IVlime-1.0.exe with the C# compiler of the
 # .NET Framework that Windows 10 and 11 have; nothing to install.
 #   .\scripts\build-launcher.ps1
 #   .\scripts\build-launcher.ps1 -Package     also builds victory.exe (profile dist: one optimized unit, x86-64-v3; without this PC's paths in it)
 #                                             and puts both, a README.txt and the licence into
-#                                             target\foxhound-windows-x64 and its .zip
+#                                             target\IVlime-1.0-windows-x64 and its .zip
 param([switch]$Package)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -11,7 +11,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "No $csc (the .NET Framework 4 compiler)." }
 $out = Join-Path $repo 'target\launcher'
 New-Item -ItemType Directory -Force $out | Out-Null
-$exe = Join-Path $out 'Foxhound.exe'
+$exe = Join-Path $out 'IVlime-1.0.exe'
 & $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll (Join-Path $repo 'launcher\Launcher.cs')
 if ($LASTEXITCODE -ne 0) { throw 'the launcher did not compile' }
 "built $exe"
@@ -26,14 +26,14 @@ if ($Package) {
     finally { Pop-Location; Remove-Item Env:RUSTFLAGS; $ErrorActionPreference = 'Stop' }
     if ($built -ne 0) { throw 'the layer did not build' }
     $victory = Join-Path $repo 'target\dist\dist\victory.exe'
-    $dir = Join-Path $repo 'target\foxhound-windows-x64'
-    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+    $dir = Join-Path $repo 'target\IVlime-1.0-windows-x64'
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item $exe, $victory $dir
-    Copy-Item (Join-Path $repo 'launcher\README.txt') $dir
-    Copy-Item (Join-Path $repo 'LICENSE') $dir
+    Copy-Item $exe, $victory $dir -Force
+    Copy-Item (Join-Path $repo 'launcher\README.txt') $dir -Force
+    Copy-Item (Join-Path $repo 'LICENSE') $dir -Force
     $zip = "$dir.zip"
-    Remove-Item $zip -ErrorAction SilentlyContinue
-    Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip
+    $files = @('IVlime-1.0.exe', 'victory.exe', 'README.txt', 'LICENSE') |
+        ForEach-Object { Join-Path $dir $_ }
+    Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
     Get-ChildItem $dir, $zip | ForEach-Object { '{0,12:N0}  {1}  {2}' -f $_.Length, (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name }
 }

@@ -9,7 +9,7 @@
 //    compiled, with the very switches of the run;
 //  - starts the title, makes its window what "Display" says, and stays in the background:
 //    F1 while playing opens the settings (each marked "at once" or "after restart"), with
-//    "Restart the game" and "Quit the game";
+//    "Reiniciar o jogo" and "Fechar o jogo";
 //  - makes a desktop shortcut on the first start.
 //
 // It only starts victory.exe (beside it) with environment switches; nothing of the title is in
@@ -31,13 +31,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Foxhound launcher")]
-[assembly: AssemblyProduct("Foxhound")]
-[assembly: AssemblyDescription("Settings and start for the foxhound layer")]
+[assembly: AssemblyTitle("IVlime-1.0")]
+[assembly: AssemblyProduct("IVlime-1.0")]
+[assembly: AssemblyDescription("Interface do IVlime para iniciar e configurar o jogo")]
 [assembly: AssemblyCompany("readmet3xt-lab")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("0.8.0.0")]
-[assembly: AssemblyFileVersion("0.8.0.0")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 
 namespace Foxhound
 {
@@ -339,6 +339,7 @@ namespace Foxhound
         public double Gb;   // 0: not found
         public bool Nvidia { get { return Name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; } }
         // DLSS Multi Frame Generation (3x, 4x): GeForce RTX 50 cards.
+        public bool DlssFrameGen { get { return Nvidia && Regex.IsMatch(Name, @"RTX\s*[45]0\d\d"); } }
         public bool Rtx50 { get { return Nvidia && System.Text.RegularExpressions.Regex.IsMatch(Name, @"RTX\s*50\d\d"); } }
         public bool Amd { get { return Name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 || Name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0; } }
 
@@ -431,68 +432,62 @@ namespace Foxhound
 
     static class Settings
     {
+        public static bool IsGraphics(Opt option)
+        {
+            return "|backend|resolution|display|fps|textures|vram|dlss|framegen|ambient|".Contains("|" + option.Key + "|");
+        }
+
         public static Opt[] Options(Card card)
         {
-            string cardText = card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found";
+            string gpu = card.Gb > 0 ? string.Format("{0:0.#} GB disponíveis na placa", card.Gb) : "estimativa do Windows";
             return new Opt[] {
-                new Opt("backend", "Graphics API", false, "d3d12",
-                    new string[] { "d3d12", "vulkan" },
-                    new string[] { "DirectX 12", "Vulkan (experimental)" },
-                    "DirectX 12 uses the Windows runtime. Vulkan uses vkd3d-proton and DXVK from the vulkan-runtime folder beside the launcher."),
-                new Opt("audit", "Pipeline audit", false, "0",
-                    new string[] { "0", "1" },
-                    new string[] { "Off", "Record pipeline coverage and rendered frame times" },
-                    "Logs the pipelines requested by draws and dispatches and those whose command lists completed on the GPU."),
-                new Opt("resolution", "Resolution", false, "1440",
-                    new string[] { "1080", "1440", "4k" },
-                    new string[] { "1080p class: Series S profile (lightest)", "1440p: Series X profile (tested)", "4K: Series X profile" },
-                    "The console profile the title is told it runs on, and its output size. Series S: the title's own low-resolution scene (1080p output), the lightest on the card's memory; for cards under 12 GB, with DLSS and Frame Generation as on Series X. 1440p on the Series X profile is the tested choice. 4K is the profile's stock output (scene 1440p unless DLSS sets it)."),
+                new Opt("backend", "API gráfica", false, "d3d12",
+                    new[] { "d3d12", "vulkan" }, new[] { "DirectX 12", "Vulkan (experimental)" },
+                    "Vulkan usa vkd3d-proton e DXVK da pasta vulkan-runtime. A mudança vale na próxima inicialização."),
+                new Opt("resolution", "Resolução", false, "1440",
+                    new[] { "1080", "1440", "4k" }, new[] { "1080p · Series S", "1440p · Series X", "4K · Series X" },
+                    "O perfil Series S consome menos VRAM. Os perfis Series X exigem mais memória."),
+                new Opt("display", "Modo de janela", false, "fullscreen",
+                    new[] { "fullscreen", "borderless", "windowed" },
+                    new[] { "Tela cheia sem bordas", "Janela sem bordas", "Janela com barra de título e FPS" },
+                    "Escolha como a janela do jogo aparece."),
+                new Opt("fps", "Taxa de quadros", false, "title",
+                    new[] { "title", "40", "60" }, new[] { "30 FPS · padrão", "40 FPS · experimental", "60 FPS · experimental" },
+                    "Define a meta de FPS renderizado. A geração de quadros, quando ativa, aumenta o FPS exibido."),
+                new Opt("textures", "Texturas", false, "auto",
+                    new[] { "auto", "sharp", "ondemand" }, new[] { "Automático", "Detalhe completo", "Detalhe sob demanda" },
+                    "O detalhe sob demanda usa menos VRAM. Texturas podem levar mais tempo para carregar."),
+                new Opt("vram", "Limite de VRAM", false, "auto",
+                    new[] { "auto", "6", "8", "10", "12", "16", "20", "24" },
+                    new[] { "Automático · " + gpu, "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "24 GB" },
+                    "No modo automático, o launcher usa o orçamento informado pelo Windows."),
                 new Opt("dlss", "DLSS", false, "off",
-                    new string[] { "off", "dlaa", "quality", "balanced", "performance" },
-                    new string[] { "Off (the title's own upscaling)", "DLAA (scene at full size)", "Quality (scene at 67%)", "Balanced (scene at 58%)", "Performance (scene at 50%)" },
-                    "NVIDIA RTX cards, both profiles (on Series S it takes the place of the title's own upscaling to 1080p). Needs the folder of NVIDIA's Streamline SDK (set above; NVIDIA's licence does not let it be shipped here). A smaller scene is less work for the card; where the processor is the limit it changes nothing."),
-                new Opt("framegen", "Frame Generation", false, "0",
-                    card.Rtx50 ? new string[] { "0", "1", "3", "4" } : new string[] { "0", "1" },
-                    card.Rtx50
-                        ? new string[] { "Off", "2x (needs DLSS)", "3x (Multi Frame Generation, untested)", "4x (Multi Frame Generation, untested)" }
-                        : new string[] { "Off", "On (RTX 40 or later, needs DLSS)" },
-                    "DLSS Frame Generation: frames between the title's are made by the card (smoother, not more responsive; best from 30 fps up). Needs DLSS on and hardware-accelerated GPU scheduling in Windows. 3x and 4x (RTX 50 only) are DLSS Multi Frame Generation, not tested here. Experimental: reports of the title stopping at its first loading with DLSS on: with the 60 fps frame rate (RTX 4090, RTX 5070 Ti), and with 30 fps on a PC whose memory for programs (RAM and page file) was nearly used up (RTX 5070, issue #9)."),
-                new Opt("display", "Display", false, "fullscreen",
-                    new string[] { "fullscreen", "borderless", "windowed" },
-                    new string[] { "Fullscreen (borderless, fills the monitor)", "Borderless window", "Window with a title bar (shows fps)" },
-                    "How the game's window is shown (the game sets it when it starts). Exclusive fullscreen is not available."),
-                new Opt("vram", "VRAM limit", false, "auto",
-                    new string[] { "auto", "6", "8", "10", "12", "16", "20", "24" },
-                    new string[] { "Auto (what Windows gives; card: " + cardText + ")", "6 GB", "8 GB", "10 GB", "12 GB", "16 GB", "20 GB", "24 GB" },
-                    "The most of the card's memory the layer plans with. Auto: the budget Windows reports. A lower limit leaves memory to other programs and keeps a small card from overflowing into the PC's memory (which is slow). The tested setup uses 11.6 GB at 1440p; under 12 GB choose the Series S profile."),
-                new Opt("textures", "Texture loading", false, "auto",
-                    new string[] { "auto", "sharp", "ondemand" },
-                    new string[] { "Auto (all detail)", "All detail loaded (sharp)", "Detail on demand (less VRAM, blurry or missing textures)" },
-                    "All detail loaded: every texture level is put on the card. On demand: levels are loaded as they are needed; less memory, but on a full card textures stay blurry or missing (Series S test at 6 GB, 2026-11-28). Auto: all detail on every card."),
-                new Opt("ambient", "Dark areas", false, "0.8",
-                    new string[] { "0.6", "0.8", "1.0", "1.3", "1.6" },
-                    new string[] { "Darker (0.6)", "As tested (0.8)", "Brighter (1.0)", "Bright (1.3)", "Brightest (1.6)" },
-                    "Ray tracing is off: an estimate stands in for the light that reaches rooms and shadows indirectly. This is the share of that estimate that is used; a higher value lifts dark rooms and shadows."),
-                new Opt("fps", "Frame rate", false, "title",
-                    new string[] { "title", "40", "60" },
-                    new string[] { "30 fps (the title's own)", "40 fps (experimental)", "60 fps (experimental: can stall)" },
-                    "The rate the title is told to run at (its own setting is 30; its frame time, its limiter and its simulation step follow, so the game is not faster, only smoother). The layer needs about 26 ms a frame in gameplay on the tested PC, so 40 is near what it reaches and 60 is not reached yet; frames then come as fast as they are made. Frame Generation doubles what is shown. Experimental: with 60 fps and DLSS two runs stopped where the world first loads (\"Failed to allocate upload buffer\", issue #9); at 30 fps one PC did too, with its memory for programs (RAM and page file) nearly used up."),
-                new Opt("profile", "Profile", false, "1",
-                    new string[] { "1", "2", "3", "4" },
-                    new string[] { "Profile 1 (the saves so far)", "Profile 2", "Profile 3", "Profile 4" },
-                    "Separate players on one PC: each profile has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\victory), and its own name in the game (Player, Player 2, ...). Profile 1 is the folder every earlier version used."),
-                new Opt("priority", "Process priority", true, "normal",
-                    new string[] { "normal", "above", "high" },
-                    new string[] { "Normal", "Above normal", "High" },
-                    "The priority Windows gives the game's process. Changes at once. Higher can steady frame times when other programs are busy."),
-                new Opt("build", "Layer build", false, "release",
-                    new string[] { "release", "diag" },
-                    new string[] { "Release", "Diagnostics (slower; F2 saves the frame)" },
-                    "Diagnostics: for finding faults. Needs victory-diag.exe beside the launcher (built from the source with the diagnostics feature; not in the release). While playing, F2 saves the frame being drawn, with everything needed to look at it later, under %LOCALAPPDATA%\\foxhound\\captures (several GB each)."),
-                new Opt("log", "Log", false, "full",
-                    new string[] { "full", "warn" },
-                    new string[] { "Full (for bug reports)", "Warnings only" },
-                    "What a run writes to its log file (about 50 MB an hour when full; the last 8 logs are kept)."),
+                    new[] { "off", "dlaa", "quality", "balanced", "performance" },
+                    new[] { "Desligado", "DLAA · resolução nativa", "Qualidade", "Equilibrado", "Desempenho" },
+                    "No DirectX 12, o DLSS precisa de uma GPU NVIDIA RTX e da pasta NVIDIA Streamline."),
+                new Opt("framegen", "Geração de quadros", false, "0",
+                    card.Rtx50 ? new[] { "0", "1", "3", "4" } : new[] { "0", "1" },
+                    card.Rtx50 ? new[] { "Desligada", "2×", "3× · experimental", "4× · experimental" }
+                               : new[] { "Desligada", "2× · RTX 40 ou posterior" },
+                    "Precisa de DLSS ativo e do agendamento de GPU acelerado por hardware no Windows."),
+                new Opt("ambient", "Luz indireta", false, "0.8",
+                    new[] { "0.6", "0.8", "1.0", "1.3", "1.6" }, new[] { "0,6 · mais escuro", "0,8 · padrão", "1,0", "1,3", "1,6 · mais claro" },
+                    "Ajusta a intensidade estimada da iluminação indireta em interiores e sombras."),
+                new Opt("profile", "Perfil de save", false, "1",
+                    new[] { "1", "2", "3", "4" }, new[] { "Perfil 1", "Perfil 2", "Perfil 3", "Perfil 4" },
+                    "Cada perfil guarda seu próprio progresso no diretório de dados do IVlime."),
+                new Opt("priority", "Prioridade", true, "normal",
+                    new[] { "normal", "above", "high" }, new[] { "Normal", "Acima da normal", "Alta" },
+                    "Define a prioridade do jogo para o Windows."),
+                new Opt("audit", "Auditoria de pipelines", false, "0",
+                    new[] { "0", "1" }, new[] { "Desligada", "Registrar cobertura e tempo de quadro" },
+                    "Registra pipelines solicitados e confirma a conclusão das listas de comandos na GPU."),
+                new Opt("build", "Versão do runtime", false, "release",
+                    new[] { "release", "diag" }, new[] { "Padrão", "Diagnóstico · captura com F2" },
+                    "O modo diagnóstico precisa de victory-diag.exe ao lado do launcher."),
+                new Opt("log", "Nível de log", false, "full",
+                    new[] { "full", "warn" }, new[] { "Completo", "Somente avisos" },
+                    "A pasta de logs guarda registros recentes do jogo e da preparação de shaders."),
             };
         }
 
@@ -663,7 +658,7 @@ namespace Foxhound
         }
     }
 
-    // The "Recommended settings" button: looks at the graphics card (model, memory), the monitor (pixels, refresh
+    // The "Ajustes recomendados" button: looks at the graphics card (model, memory), the monitor (pixels, refresh
     // rate), the RAM, the processor's threads and Windows' GPU scheduling, and picks the lists' values for the
     // highest frame rate that keeps the picture. Measured on one PC only (RTX 4070 SUPER 12 GB, 1440p, 32 GB,
     // 16 threads): what is chosen for other hardware follows the rules below, not tests, and the window says so.
@@ -727,7 +722,7 @@ namespace Foxhound
             Monitor(out width, out height, out hz);
             double ram = MemoryCheck.RamGb();
             int threads = Environment.ProcessorCount;
-            found = string.Format("Graphics card: {0}\nMonitor: {1}\nRAM: {2}\nProcessor: {3} threads",
+            found = string.Format("Placa de vídeo: {0}\nMonitor: {1}\nRAM: {2}\nCPU: {3} threads",
                 card.Gb > 0 ? string.Format("{0}, {1:0.#} GB", card.Name, card.Gb) : "not found",
                 width > 0 ? string.Format("{0} x {1}{2}", width, height, hz > 1 ? ", " + hz + " Hz" : "") : "not found",
                 // (Windows reports a little less than is installed: 31.2 of 32 GB.)
@@ -740,7 +735,7 @@ namespace Foxhound
             else if (card.Gb < 11)
             {
                 res = "1080";
-                notes.Add("Under 11 GB of card memory: the Series S profile (the Series X profile uses about 11.6 GB at 1440p).");
+                notes.Add("O perfil Series S é sugerido para GPUs com menos de 11 GB de VRAM.");
             }
             else if (card.Gb >= 15.5 && height >= 2160)
             {
@@ -776,7 +771,7 @@ namespace Foxhound
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
-                notes.Add("DLSS is not set up: choose the Streamline folder above, then press this button again.");
+                notes.Add("Para usar DLSS, configure o NVIDIA Streamline na aba Avançado.");
             // 30 is the rate the layer holds; 40 and 60 are experimental (60 can stall).
             picks.Add(new KeyValuePair<string, string>("fps", "title"));
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
@@ -797,7 +792,7 @@ namespace Foxhound
             List<KeyValuePair<string, string>> picks = For(store, card, out found, notes);
             Opt[] options = Settings.Options(card);
             StringBuilder text = new StringBuilder();
-            text.Append("Found on this PC\n").Append(found).Append("\n\nRecommended\n");
+            text.Append("Detectado neste PC\n").Append(found).Append("\n\nAjustes recomendados\n");
             int changes = 0;
             foreach (KeyValuePair<string, string> pick in picks)
             {
@@ -806,23 +801,23 @@ namespace Foxhound
                 int to = Array.IndexOf(o.Values, pick.Value), from = Array.IndexOf(o.Values, store.Get(o.Key, o.Otherwise));
                 if (to < 0) continue;
                 text.Append(o.Label).Append(": ").Append(o.Names[to]);
-                if (from != to) { changes++; text.Append("   (now: ").Append(from < 0 ? "?" : o.Names[from]).Append(")"); }
+                if (from != to) { changes++; text.Append("   (atual: ").Append(from < 0 ? "?" : o.Names[from]).Append(")"); }
                 text.Append("\n");
             }
             if (notes.Count > 0)
             {
-                text.Append("\nNotes\n");
+                text.Append("\nObservações\n");
                 foreach (string note in notes) text.Append("- ").Append(note).Append("\n");
             }
-            text.Append("\nMeasured on one PC (RTX 4070 SUPER 12 GB, 1440p). For other hardware these are rules, not test results.");
+            text.Append("\nAs sugestões são estimativas baseadas no hardware detectado.");
             if (changes == 0)
             {
                 if (quiet) return false;
-                MessageBox.Show(owner, text + "\n\nThe settings are these already.", "Recommended settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(owner, text + "\n\nEssas opções já estão aplicadas.", "Ajustes recomendados", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
-            if (MessageBox.Show(owner, text + string.Format("\n\nSet {0}?", changes == 1 ? "this 1 setting" : "these " + changes + " settings"),
-                    "Recommended settings", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(owner, text + "\n\nAplicar os ajustes sugeridos?",
+                    "Ajustes recomendados", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return false;
             foreach (KeyValuePair<string, string> pick in picks) store.Set(pick.Key, pick.Value);
             store.Save();
@@ -875,13 +870,13 @@ namespace Foxhound
         public Label Hint;
         public event Action<Opt> Changed;
 
-        public OptionsPanel(Store store, Card card, bool menu, int width)
+        public OptionsPanel(Store store, Card card, bool menu, int width, bool advanced = false)
         {
             this.store = store; this.card = card;
-            options = Settings.Options(card);
+            options = Array.FindAll(Settings.Options(card), o => menu || Settings.IsGraphics(o) != advanced);
             BackColor = Theme.Back;
             Width = width;
-            int y = 0, labelWidth = 130, tagWidth = menu ? 96 : 0;
+            int y = 0, labelWidth = 156, tagWidth = menu ? 96 : 0;
             foreach (Opt o in options)
             {
                 Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
@@ -895,13 +890,14 @@ namespace Foxhound
                 c.Width = width - labelWidth - tagWidth - (menu ? 10 : 0);
                 c.Items.AddRange(o.Names);
                 c.Tag = o;
+                c.AccessibleName = o.Label;
                 c.SelectedIndexChanged += OnPick;
                 c.Enter += delegate(object sender, EventArgs e) { ShowHint((Opt)((ComboBox)sender).Tag); };
                 Controls.Add(c);
                 boxes[o.Key] = c;
                 if (menu)
                 {
-                    Label tag = Theme.Label(o.Live ? "at once" : "after restart", Theme.Small, o.Live ? Theme.Good : Theme.Accent);
+                    Label tag = Theme.Label(o.Live ? "imediato" : "ao reiniciar", Theme.Small, o.Live ? Theme.Good : Theme.Accent);
                     tag.Location = new Point(width - tagWidth, y + 6);
                     Controls.Add(tag);
                 }
@@ -910,9 +906,9 @@ namespace Foxhound
             Hint = new Label();
             Hint.Font = Theme.Small; Hint.ForeColor = Theme.Dim; Hint.BackColor = Theme.Back;
             Hint.Location = new Point(0, y + 4);
-            Hint.Size = new Size(width, 64);
+            Hint.Size = new Size(width, 48);
             Controls.Add(Hint);
-            Height = y + 72;
+            Height = y + 56;
             Fill();
             foreach (Opt o in options) atStart[o.Key] = store.Get(o.Key, o.Otherwise);
         }
@@ -928,9 +924,11 @@ namespace Foxhound
                 c.SelectedIndex = at < 0 ? Array.IndexOf(o.Values, o.Otherwise) : at;
             }
             bool dlss = Settings.DlssUsable(store, card);
-            boxes["dlss"].Enabled = dlss;
-            boxes["framegen"].Enabled = dlss && store.Get("dlss", "quality") != "off";
-            boxes["build"].Enabled = Settings.DiagThere();
+            ComboBox option;
+            if (boxes.TryGetValue("dlss", out option)) option.Enabled = dlss;
+            if (boxes.TryGetValue("framegen", out option))
+                option.Enabled = dlss && card.DlssFrameGen && store.Get("dlss", "off") != "off";
+            if (boxes.TryGetValue("build", out option)) option.Enabled = Settings.DiagThere();
             filling = false;
         }
 
@@ -947,8 +945,8 @@ namespace Foxhound
         {
             string more = "";
             if ((o.Key == "dlss" || o.Key == "framegen") && !Settings.DlssUsable(store, card))
-                more = Settings.Backend(store) == "vulkan" ? " (Available with DirectX 12.)"
-                    : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
+                more = Settings.Backend(store) == "vulkan" ? " Disponível com DirectX 12."
+                    : !card.Nvidia && card.Gb > 0 ? " GPU NVIDIA não detectada." : " Escolha a pasta Streamline na aba Avançado.";
             Hint.Text = o.Hint + more;
         }
 
@@ -975,14 +973,14 @@ namespace Foxhound
 
         public LoadingForm()
         {
-            Text = "Foxhound";
+            Text = "IVlime-1.0";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false; ControlBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(560, 236);
-            Label head = Theme.Label("Getting ready", Theme.Head, Theme.Text);
+            Label head = Theme.Label("Preparando o jogo", Theme.Head, Theme.Text);
             head.Location = new Point(24, 18);
             stage = Theme.Label("", Theme.Body, Theme.Text);
             stage.Location = new Point(26, 66);
@@ -992,10 +990,10 @@ namespace Foxhound
             detail = new Label();
             detail.Font = Theme.Small; detail.ForeColor = Theme.Dim;
             detail.Location = new Point(26, 114); detail.Size = new Size(508, 66);
-            Button cancel = Theme.Button("Cancel", false);
+            Button cancel = Theme.Button("Cancelar", false);
             cancel.Location = new Point(444, 186); cancel.Width = 90;
             cancel.Click += delegate { if (Cancelled != null) Cancelled(); };
-            skip = Theme.Button("Skip: compile while playing", false);
+            skip = Theme.Button("Compilar durante o jogo", false);
             skip.Location = new Point(236, 186); skip.Width = 198;
             skip.Visible = false;
             skip.Click += delegate { skip.Enabled = false; if (Skipped != null) Skipped(); };
@@ -1275,7 +1273,7 @@ namespace Foxhound
 
         public MenuForm(Store store, Card card)
         {
-            Text = "Foxhound settings";
+            Text = "IVlime-1.0 · Gráficos";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
@@ -1283,31 +1281,31 @@ namespace Foxhound
             AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(680, 520);
             Padding = new Padding(1);
-            Label head = Theme.Label("Settings", Theme.Head, Theme.Text);
+            Label head = Theme.Label("Configurações", Theme.Head, Theme.Text);
             head.Location = new Point(28, 20);
-            Label note = Theme.Label("F1 or Esc: back to the game. The game keeps running behind this menu.", Theme.Small, Theme.Dim);
+            Label note = Theme.Label("Pressione F1 ou Esc para voltar ao jogo.", Theme.Small, Theme.Dim);
             note.Location = new Point(30, 58);
             panel = new OptionsPanel(store, card, true, 624);
             panel.Location = new Point(28, 88);
             panel.Changed += delegate(Opt o) { Count(); if (Changed != null) Changed(o); };
             waiting = Theme.Label("", Theme.Small, Theme.Accent);
             waiting.Location = new Point(30, 88 + panel.Height + 2);
-            Label other = Theme.Label("Game folder, Streamline folder and further switches: in the launcher window, after quitting.", Theme.Small, Theme.Dim);
+            Label other = Theme.Label("Pasta do jogo e runtimes: abra a aba Avançado do launcher.", Theme.Small, Theme.Dim);
             other.Location = new Point(30, 88 + panel.Height + 22);
             int by = 88 + panel.Height + 52;
-            Button back = Theme.Button("Back to the game", true);
+            Button back = Theme.Button("Voltar ao jogo", true);
             back.Location = new Point(28, by); back.Width = 160;
-            Button keys = Theme.Button("Controls", false);
+            Button keys = Theme.Button("Controles", false);
             keys.Location = new Point(198, by); keys.Width = 130;
             keys.Click += delegate { using (ControlsForm f = new ControlsForm(true)) f.ShowDialog(this); };
             back.Click += delegate { if (Back != null) Back(); };
-            Button restart = Theme.Button("Restart the game", false);
+            Button restart = Theme.Button("Reiniciar o jogo", false);
             restart.Location = new Point(338, by); restart.Width = 150;
             restart.Click += delegate
             {
                 if (Ask("Restart the game now?\n\nSettings marked \"after restart\" take effect. Progress since the title's last save is lost.") && Restart != null) Restart();
             };
-            Button quit = Theme.Button("Quit the game", false);
+            Button quit = Theme.Button("Fechar o jogo", false);
             quit.Location = new Point(498, by); quit.Width = 154;
             quit.Click += delegate
             {
@@ -1325,7 +1323,7 @@ namespace Foxhound
 
         bool Ask(string text)
         {
-            return MessageBox.Show(this, text, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return MessageBox.Show(this, text, "IVlime-1.0", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
         void Count()
@@ -1342,9 +1340,9 @@ namespace Foxhound
         readonly Store store = Store.Load();
         readonly Card card = Card.Detect();
         readonly string here = Path.GetDirectoryName(Application.ExecutablePath);
-        readonly TextBox gameBox, streamlineBox, cacheBox, extraBox;
+        readonly TextBox gameBox, streamlineBox, vulkanBox, cacheBox, extraBox;
         readonly Label status;
-        readonly OptionsPanel panel;
+        readonly OptionsPanel panel, advancedPanel;
         readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
 
         LoadingForm loading;
@@ -1362,10 +1360,12 @@ namespace Foxhound
         string runBackend;
         bool auditAtOnce;
 
+        string VulkanDirectory { get { return store.Get("vulkan_dir", Path.Combine(here, "vulkan-runtime")); } }
+
         string PrepareBinary(string backend)
         {
             if (backend == "d3d12") return Victory;
-            string source = store.Get("vulkan_dir", Path.Combine(here, "vulkan-runtime"));
+            string source = VulkanDirectory;
             List<string> files = new List<string> { Path.Combine(source, "d3d12.dll"),
                 Path.Combine(source, "d3d12core.dll"), Path.Combine(source, "dxgi.dll") };
             foreach (string file in files)
@@ -1439,73 +1439,84 @@ namespace Foxhound
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
             }
-            Text = "FoxHound RTX 4060";
+            Text = "IVlime-1.0";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back;
             AutoScaleDimensions = new SizeF(96f, 96f); AutoScaleMode = AutoScaleMode.Dpi;
-            const int w = 600, x = 28;
-            Label head = Theme.Label("FoxHound RTX 4060", Theme.Head, Theme.Text);
-            head.Location = new Point(x, 18);
-            Label sub = Theme.Label("Runs your own copy of the title. No game files are included.", Theme.Small, Theme.Dim);
-            sub.Location = new Point(x + 2, 56);
-            int y = 88;
-            gameBox = PathRow("Game folder", x, y, w, PickGame);
-            y += 34;
-            streamlineBox = PathRow("Streamline folder", x, y, w, PickStreamline);
-            y += 34;
-            cacheBox = PathRow("Cache folder", x, y, w, PickCache);
-            y += 42;
+            const int x = 24, w = 620;
+            Label head = Theme.Label("IVlime", Theme.Head, Theme.Text);
+            head.Location = new Point(x, 16);
+            Label version = Theme.Label("1.0", Theme.Small, Theme.Accent);
+            version.Location = new Point(x + 76, 24);
+            Label hardware = Theme.Label(card.Gb > 0 ? card.Name + " · " + card.Gb.ToString("0.#") + " GB de VRAM" : "GPU não identificada", Theme.Small, Theme.Dim);
+            hardware.Location = new Point(x, 54);
+            gameBox = PathRow(this, "Pasta do jogo", x, 84, w, PickGame);
             if (card.Gb > 0 && card.Gb < 11)
             {
                 if (!store.Has("resolution")) store.Set("resolution", "1080");
                 if (!store.Has("textures")) store.Set("textures", "ondemand");
             }
-            panel = new OptionsPanel(store, card, false, w);
-            panel.Location = new Point(x, y);
-            y += panel.Height + 4;
-            Label extraLabel = Theme.Label("Further switches", Theme.Body, Theme.Text);
-            extraLabel.Location = new Point(x, y + 4);
+            TabControl tabs = new TabControl();
+            tabs.Location = new Point(x, 124);
+            tabs.Size = new Size(w, 400);
+            tabs.Font = Theme.Body;
+            TabPage graphics = new TabPage("Gráficos") { BackColor = Theme.Back, AutoScroll = true };
+            TabPage advanced = new TabPage("Avançado") { BackColor = Theme.Back, AutoScroll = true };
+            tabs.TabPages.AddRange(new[] { graphics, advanced });
+            const int tabX = 12, tabWidth = w - 44;
+            panel = new OptionsPanel(store, card, false, tabWidth);
+            panel.Location = new Point(tabX, 12);
+            panel.Hint.Text = "Selecione uma opção para ver como ela afeta o jogo.";
+            graphics.Controls.Add(panel);
+
+            streamlineBox = PathRow(advanced, "NVIDIA Streamline", tabX, 12, tabWidth, PickStreamline);
+            vulkanBox = PathRow(advanced, "Runtime Vulkan", tabX, 44, tabWidth, PickVulkan);
+            cacheBox = PathRow(advanced, "Pasta do cache", tabX, 76, tabWidth, PickCache);
+            advancedPanel = new OptionsPanel(store, card, false, tabWidth, true);
+            advancedPanel.Location = new Point(tabX, 116);
+            Label extraLabel = Theme.Label("Opções do runtime", Theme.Body, Theme.Text);
+            extraLabel.Location = new Point(tabX, 356);
             extraBox = new TextBox();
             extraBox.Multiline = true; extraBox.ScrollBars = ScrollBars.Vertical;
             extraBox.BackColor = Theme.Panel; extraBox.ForeColor = Theme.Text; extraBox.BorderStyle = BorderStyle.FixedSingle;
             extraBox.Font = new Font("Consolas", 9f);
-            extraBox.Location = new Point(x + 130, y); extraBox.Size = new Size(w - 130, 50);
+            extraBox.Location = new Point(tabX + 156, 352); extraBox.Size = new Size(tabWidth - 156, 48);
+            extraBox.AccessibleName = "Opções do runtime";
             extraBox.Text = store.Get("extra", "").Replace("\n", "\r\n");
-            extraBox.Enter += delegate { panel.Hint.Text = "One NAME=value a line, for example AMBIENT=0.6 (VICTORY_ is put in front). The switches are described in the README and in the code where each is read. They override the lists above."; };
+            extraBox.Enter += delegate { advancedPanel.Hint.Text = "Use uma opção NOME=valor por linha. Essas opções têm prioridade sobre as listas."; };
             extraBox.Leave += delegate { store.Set("extra", extraBox.Text.Replace("\r", "")); store.Save(); };
-            y += 60;
+            advanced.Controls.AddRange(new Control[] { advancedPanel, extraLabel, extraBox });
+
             status = new Label();
             status.Font = Theme.Small; status.ForeColor = Theme.Accent;
-            status.Location = new Point(x, y); status.Size = new Size(w, 34);
-            y += 38;
-            Button play = Theme.Button("Play", true);
-            play.Location = new Point(x, y); play.Size = new Size(200, 40);
-            Button keys = Theme.Button("Controls", false);
-            keys.Location = new Point(x + 212, y + 3); keys.Width = 104;
+            status.Location = new Point(x, 532); status.Size = new Size(w, 28);
+            Button play = Theme.Button("Jogar", true);
+            play.Location = new Point(x, 564); play.Size = new Size(184, 40);
+            Button keys = Theme.Button("Controles", false);
+            keys.Location = new Point(x + 196, 567); keys.Width = 100;
             keys.Click += delegate { using (ControlsForm f = new ControlsForm(false)) f.ShowDialog(this); };
             play.Click += delegate { Play(); };
-            Button shortcut = Theme.Button("Desktop shortcut", false);
-            shortcut.Location = new Point(x + 324, y + 3); shortcut.Width = 128;
-            shortcut.Click += delegate { status.Text = MakeShortcut() ? "A shortcut to this launcher is on the desktop." : "The shortcut could not be made."; };
+            Button shortcut = Theme.Button("Criar atalho", false);
+            shortcut.Location = new Point(x + 304, 567); shortcut.Width = 110;
+            shortcut.Click += delegate { status.Text = MakeShortcut() ? "Atalho do IVlime criado na área de trabalho." : "Não foi possível criar o atalho."; };
             Button logs = Theme.Button("Logs", false);
-            logs.Location = new Point(x + 460, y + 3); logs.Width = 64;
+            logs.Location = new Point(x + 422, 567); logs.Width = 72;
             logs.Click += delegate { Directory.CreateDirectory(Store.LogDir); Process.Start("explorer.exe", "\"" + Store.LogDir + "\""); };
-            Button quit = Theme.Button("Close", false);
-            quit.Location = new Point(x + 532, y + 3); quit.Width = 68;
+            Button quit = Theme.Button("Fechar", false);
+            quit.Location = new Point(x + w - 90, 567); quit.Width = 90;
             quit.Click += delegate { Close(); };
-            // Looks at the card, the monitor, the RAM and the processor, and sets the lists (after asking).
-            Button recommend = Theme.Button("Recommended settings", false);
-            recommend.Location = new Point(x + w - 176, 22); recommend.Size = new Size(176, 30);
-            recommend.Enter += delegate { panel.Hint.Text = "Checks this PC (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU scheduling) and proposes the settings for the highest frame rate that keeps the picture. Nothing changes before you agree."; };
+            Button recommend = Theme.Button("Ajustes recomendados", false);
+            recommend.Location = new Point(x + w - 184, 20); recommend.Size = new Size(184, 34);
             recommend.Click += delegate
             {
-                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); advancedPanel.Fill(); status.Text = "Ajustes recomendados aplicados."; }
             };
-            Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
-            ClientSize = new Size(w + 2 * x, y + 62);
+            Controls.AddRange(new Control[] { head, version, hardware, recommend, tabs, status, play, keys, shortcut, logs, quit });
+            ClientSize = new Size(w + 2 * x, 628);
             AcceptButton = play;
+            ActiveControl = play;
             watch.Interval = 40;
             watch.Tick += delegate { Watch(); };
             Shown += delegate { FirstStart(); };
@@ -1519,59 +1530,48 @@ namespace Foxhound
             panel.Fill();
         }
 
-        TextBox PathRow(string label, int x, int y, int w, Action pick)
+        TextBox PathRow(Control parent, string label, int x, int y, int w, Action pick)
         {
             Label l = Theme.Label(label, Theme.Body, Theme.Text);
             l.Location = new Point(x, y + 5);
             TextBox t = new TextBox();
             t.ReadOnly = true; t.BackColor = Theme.Panel; t.ForeColor = Theme.Text; t.BorderStyle = BorderStyle.FixedSingle;
             t.Font = Theme.Body;
-            t.Location = new Point(x + 130, y + 1); t.Width = w - 130 - 96;
-            Button b = Theme.Button("Change...", false);
+            t.Location = new Point(x + 156, y + 1); t.Width = w - 156 - 96;
+            t.AccessibleName = label;
+            Button b = Theme.Button("Escolher…", false);
             b.Location = new Point(x + w - 88, y - 1); b.Size = new Size(88, 28);
+            b.AccessibleName = "Escolher " + label;
             b.Click += delegate { pick(); };
-            Controls.AddRange(new Control[] { l, t, b });
+            parent.Controls.AddRange(new Control[] { l, t, b });
             return t;
         }
 
         void ShowPaths()
         {
             string exe = store.Get("game_exe", "");
-            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "(not set)";
+            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "Pasta não selecionada";
             string sl = Settings.StreamlineDir(store);
-            streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
+            streamlineBox.Text = sl.Length > 0 ? sl : "Não configurado · DLSS indisponível";
+            vulkanBox.Text = VulkanDirectory;
             string cache = Settings.CacheDir(store);
-            cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
+            cacheBox.Text = cache.Length > 0 ? cache : "(padrão: " + Settings.DefaultCacheDir + ")";
         }
 
         void FirstStart()
         {
             if (!File.Exists(Victory))
             {
-                status.Text = "victory.exe is not beside this launcher. Keep the files of the release together.";
+                status.Text = "Coloque victory.exe na mesma pasta que IVlime-1.0.exe.";
+                return;
+            }
+            if (playAtOnce)
+            {
+                Play();
                 return;
             }
             string exe = store.Get("game_exe", "");
-            if (exe.Length == 0 || !File.Exists(exe))
-            {
-                MessageBox.Show(this, "Welcome.\n\nChoose the folder that holds your own copy of the title (the folder with its .exe). It is asked once.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                PickGame();
-            }
-            if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
-            {
-                if (MakeShortcut()) status.Text = "A shortcut to this launcher was put on the desktop.";
-                store.Set("shortcut_made", "1");
-                store.Save();
-            }
-            // Once, at the first start that has a game folder: this PC is looked at and settings are proposed
-            // (not when a shortcut starts the game at once).
-            if (!playAtOnce && store.Get("recommended_asked", "0") != "1" && File.Exists(store.Get("game_exe", "")))
-            {
-                store.Set("recommended_asked", "1");
-                store.Save();
-                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); status.Text = "The recommended settings are set."; }
-            }
-            if (playAtOnce && File.Exists(store.Get("game_exe", ""))) Play();
+            if (exe.Length == 0 || !File.Exists(exe)) status.Text = "Escolha a pasta do jogo para começar.";
         }
 
         void PickGame()
@@ -1580,7 +1580,7 @@ namespace Foxhound
             {
                 using (FolderBrowserDialog d = new FolderBrowserDialog())
                 {
-                    d.Description = "The folder that holds your own copy of the title (the folder with its .exe).";
+                    d.Description = "Selecione a pasta que contém o executável do jogo.";
                     d.ShowNewFolderButton = false;
                     string now = store.Get("game_exe", "");
                     if (now.Length > 0) d.SelectedPath = Path.GetDirectoryName(now);
@@ -1594,7 +1594,7 @@ namespace Foxhound
                         status.Text = "";
                         return;
                     }
-                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\n(nor one folder below). Choose another folder?", "Foxhound", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
+                    if (MessageBox.Show(this, "The title's executable was not found in\n" + d.SelectedPath + "\nEscolher outra pasta?", "IVlime-1.0", MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) != DialogResult.Retry) return;
                 }
             }
         }
@@ -1646,6 +1646,26 @@ namespace Foxhound
             }
         }
 
+        void PickVulkan()
+        {
+            using (FolderBrowserDialog d = new FolderBrowserDialog())
+            {
+                d.Description = "Selecione a pasta que contém d3d12.dll, d3d12core.dll e dxgi.dll.";
+                d.ShowNewFolderButton = false;
+                if (Directory.Exists(VulkanDirectory)) d.SelectedPath = VulkanDirectory;
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                foreach (string dll in new[] { "d3d12.dll", "d3d12core.dll", "dxgi.dll" })
+                {
+                    if (File.Exists(Path.Combine(d.SelectedPath, dll))) continue;
+                    MessageBox.Show(this, "Arquivo ausente: " + dll, "Runtime Vulkan", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                store.Set("vulkan_dir", d.SelectedPath);
+                store.Save();
+                ShowPaths();
+            }
+        }
+
         void PickStreamline()
         {
             using (FolderBrowserDialog d = new FolderBrowserDialog())
@@ -1656,7 +1676,7 @@ namespace Foxhound
                 string found = InterposerFolder(d.SelectedPath, 3);
                 if (found == null)
                 {
-                    MessageBox.Show(this, "No sl.interposer.dll in that folder or below it.", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "O arquivo sl.interposer.dll não foi encontrado nessa pasta.", "IVlime-1.0", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 store.Set("streamline_dir", found);
@@ -1671,11 +1691,11 @@ namespace Foxhound
         {
             try
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FoxHound RTX 4060.lnk");
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "IVlime-1.0.lnk");
                 IShellLinkW link = (IShellLinkW)new ShellLinkObject();
                 link.SetPath(Application.ExecutablePath);
                 link.SetWorkingDirectory(here);
-                link.SetDescription("Foxhound launcher");
+                link.SetDescription("IVlime-1.0");
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, false);
                 return true;
             }
@@ -1689,11 +1709,11 @@ namespace Foxhound
             if (game != null || loading != null) return;
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
-            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
+            if (!File.Exists(Victory)) { status.Text = "Coloque victory.exe na mesma pasta que IVlime-1.0.exe."; return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             string memory = MemoryCheck.Warning();
-            if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (memory != null && MessageBox.Show(this, memory, "IVlime-1.0", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Dictionary<string, string> env = Settings.Environment_(store, card);
             runBackend = Settings.Backend(store);
             if (auditAtOnce)
@@ -1749,9 +1769,9 @@ namespace Foxhound
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 string prepLog = Path.Combine(Store.LogDir, "prepare-" + runBackend + ".log");
                 File.WriteAllText(prepLog, "");
-                Stage("Checking graphics API", runBackend, -1, 0);
+                Stage("Verificando API gráfica", runBackend, -1, 0);
                 int checkedBackend = RunTool("backend-check " + runBackend, toolEnv, prepLog, delegate { });
-                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                if (cancelled) { Ui(delegate { BackToLauncher("Operação cancelada."); }); return; }
                 if (checkedBackend != 0) throw new IOException("Graphics device check failed. See " + prepLog);
                 int jobs = MemoryCheck.CompileJobs(Environment.ProcessorCount);
                 DateTime began = DateTime.Now;
@@ -1770,13 +1790,13 @@ namespace Foxhound
                         last = int.Parse(m.Groups[1].Value);
                         Stage("Translating the title's shaders", string.Format("{0:N0} shaders done, {1:0} s. Once per version of Foxhound and set of switches.", last, (DateTime.Now - began).TotalSeconds), last, total);
                     });
-                    if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                    if (cancelled) { Ui(delegate { BackToLauncher("Operação cancelada."); }); return; }
                     if (code != 0) { Ui(delegate { BackToLauncher("The shaders could not be prepared. See " + prepLog); }); return; }
                     File.WriteAllText(stampFile, stamp);
                     if (last > 0) { int t = last; Ui(delegate { store.Set("shader_total", t.ToString()); store.Save(); }); }
                 }
                 began = DateTime.Now;
-                Stage("Compiling pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
+                Stage("Compilando pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
                 RunTool("warm --jobs " + Math.Max(1, jobs * 2 / 3), toolEnv, prepLog, delegate(string line)
@@ -1790,16 +1810,16 @@ namespace Foxhound
                     double left = done > 0 ? spent * (all - done) / done : 0;
                     string rest = left >= 90 ? string.Format("about {0:0} minutes left", left / 60) : string.Format("about {0:0} s left", left);
                     string slow = left >= 600 ? " The graphics driver is compiling them anew (after an update, or the first time from this folder). Skip starts the game now; they are then compiled as scenes need them, with a slow picture at first." : "";
-                    Stage("Compiling pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
+                    Stage("Compilando pipelines", string.Format("{0:N0} of {1:N0}, {2}.", done, all, rest) + slow, done, all);
                 });
                 Ui(delegate { if (loading != null) loading.CanSkip(false); });
-                if (cancelled) { Ui(delegate { BackToLauncher("Cancelled."); }); return; }
+                if (cancelled) { Ui(delegate { BackToLauncher("Operação cancelada."); }); return; }
                 if (prepareOnly)
                 {
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
                     return;
                 }
-                Stage("Starting the title", known == 0
+                Stage("Iniciando o jogo", known == 0
                     ? "First run on this PC: every scene compiles its pipelines the first time it is shown. The first scene keeps the loading picture while they are made (up to two minutes); later ones can be slow and miss objects for about a minute. This is remembered; the next start compiles them here, ahead. F1 while playing: settings."
                     : "The window appears in about half a minute. F1 while playing: settings, restart, quit.", -1, 0);
                 Ui(delegate { Start(exe, console, env); });
@@ -1873,7 +1893,7 @@ namespace Foxhound
 
         void Start(string exe, string console, Dictionary<string, string> env)
         {
-            if (cancelled) { BackToLauncher("Cancelled."); return; }
+            if (cancelled) { BackToLauncher("Operação cancelada."); return; }
             try
             {
                 // The last 8 logs are kept.
@@ -2080,13 +2100,13 @@ namespace Foxhound
             {
                 if (!first)
                 {
-                    MessageBox.Show("Foxhound is running already (press F1 in the game for its settings).", "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("O IVlime já está aberto. Pressione F1 no jogo para acessar as configurações.", "IVlime-1.0", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 try { Application.Run(new MainForm(args)); }
                 catch (ArgumentException error)
                 {
-                    MessageBox.Show(error.Message, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(error.Message, "IVlime-1.0", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }

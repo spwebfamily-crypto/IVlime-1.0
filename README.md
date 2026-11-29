@@ -16,7 +16,7 @@ cargo build --release --locked -p victory
 Copy-Item .\target\release\victory.exe .\target\launcher\victory.exe
 ```
 
-Abra `target\launcher\Foxhound.exe` e indique a pasta do jogo. A configuração das DLLs Vulkan está no [roteiro de validação](docs/rtx4060-validation.md).
+Abra `target\launcher\IVlime-1.0.exe`, selecione a pasta do jogo e escolha as opções na aba **Gráficos**. A configuração das DLLs Vulkan está no [roteiro de validação](docs/rtx4060-validation.md).
 
 ## Referências
 
@@ -100,7 +100,7 @@ You need about 30 minutes and 10 GB of free disk space.
 
    If PowerShell answers that running scripts is disabled, allow your own scripts once with
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` and start again. The folder
-   `target\foxhound-windows-x64` is what the release's .zip holds: start `Foxhound.exe` in it.
+   `target\IVlime-1.0-windows-x64` is the local package: start `IVlime-1.0.exe` in it.
 
 Without the launcher: `cargo build --release --locked -p victory`, then `scripts\play-foxhound.ps1 -Exe <your
 copy's folder or .exe>` (see *Run*).

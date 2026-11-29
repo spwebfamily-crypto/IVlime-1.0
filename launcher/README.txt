@@ -1,4 +1,4 @@
-Foxhound (pre-release)
+IVlime-1.0 (versão experimental)
 ======================
 
 A compatibility layer that runs one Xbox Series title on Windows.
@@ -22,18 +22,18 @@ Windows 11, 1440p, Series X profile, DLSS Quality.
 
 Start
 -----
-1. Unpack the .zip anywhere. Keep Foxhound.exe and victory.exe together.
-2. Start Foxhound.exe. Windows may warn about an unknown publisher (the
+1. Unpack the .zip anywhere. Keep IVlime-1.0.exe and victory.exe together.
+2. Start IVlime-1.0.exe. Windows may warn about an unknown publisher (the
    programs are not signed): "More info" > "Run anyway". You can build both
    programs yourself from the source instead (see the repository's README).
-3. First start: choose the folder that holds your copy of the title. This is
-   asked once. A shortcut "Foxhound" is put on the desktop.
-   "Cache folder" (optional): where the translated shaders and compiled
+3. Use "Escolher" to select your game folder. The launcher remembers it.
+   Use "Criar atalho" to add IVlime-1.0 to the desktop.
+   "Pasta do cache" (on the Avançado tab): where the translated shaders and compiled
    pipelines are kept (several GB). The default is on drive C:; choose a
    folder on another drive if C: is short of room. They are made again
    there on the next start.
-4. Choose your settings and press Play.
-   "Recommended settings" (top right) checks this PC: graphics card and
+4. Use the Gráficos tab to select DirectX 12 or Vulkan and set resolution, FPS, textures and DLSS. Press Jogar.
+   "Ajustes recomendados" (top right) checks this PC: graphics card and
    its memory, monitor resolution and refresh rate, RAM, processor threads
    and Windows' GPU scheduling. It shows what it found and what it would
    set, and sets it only if you agree. Measured on one PC (RTX 4070 SUPER
@@ -76,10 +76,10 @@ Further switches One NAME=value a line; see the repository's README.
 
 Where things are
 ----------------
-Settings   %LOCALAPPDATA%\foxhound\launcher.ini
-Logs       %LOCALAPPDATA%\foxhound\logs   (attach the newest to a bug report)
-Caches     %LOCALAPPDATA%\victory\cache   (shaders and pipelines; safe to delete)
-Saves      %LOCALAPPDATA%\victory\data
-Controls   %LOCALAPPDATA%\foxhound\controls.txt
+Settings   %LOCALAPPDATA%\FoxHound-RTX4060\launcher.ini
+Logs       %LOCALAPPDATA%\FoxHound-RTX4060\logs   (attach the newest to a bug report)
+Caches     %LOCALAPPDATA%\FoxHound-RTX4060\cache   (shaders and pipelines; safe to delete)
+Saves      %LOCALAPPDATA%\FoxHound-RTX4060\data
+Controls   %LOCALAPPDATA%\FoxHound-RTX4060\controls.txt
 
 Known problems are listed in the release notes and the repository's README.
