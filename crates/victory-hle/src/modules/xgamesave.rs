@@ -375,6 +375,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -931,9 +932,62 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
     }
 }
 
+/// Submissions handed out and done ([`submit_async`]): written in the order
+/// the title submitted them, whichever worker gets there first.
+static SUBMITS: (Mutex<(u64, u64)>, std::sync::Condvar) = (Mutex::new((0, 0)), std::sync::Condvar::new());
+
+/// A submission's place in [`SUBMITS`]. Let go (dropped) it gives the next
+/// one its turn, after waiting for its own: also when its work never ran
+/// (the call was refused) or ended in a panic, so later saves never wait
+/// for it forever.
+struct Turn(u64);
+
+impl Turn {
+    fn take() -> Turn {
+        let mut order = SUBMITS.0.lock().unwrap_or_else(|e| e.into_inner());
+        order.0 += 1;
+        Turn(order.0 - 1)
+    }
+
+    fn wait(&self) {
+        let (lock, turn) = &SUBMITS;
+        let mut order = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while order.1 < self.0 {
+            order = turn.wait(order).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.wait();
+        let (lock, turn) = &SUBMITS;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+        turn.notify_all();
+    }
+}
+
+/// The update is written on a worker, not the title's thread: each blob is
+/// flushed to the disk (`sync_all`) before the manifest and the rename, 10 to
+/// 200 ms that an autosave or checkpoint held the calling thread for. The
+/// worker has its own copy (the title may close the handle once this
+/// returns). `VICTORY_SAVE_SYNC=1`: on the calling thread, as before.
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    static SYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let Some(update) = get(update) else {
+        return xasync::finished(block, (&raw const SUBMIT).cast(), E_INVALIDARG);
+    };
+    if *SYNC.get_or_init(|| std::env::var_os("VICTORY_SAVE_SYNC").is_some_and(|v| v == "1")) {
+        return xasync::finished(block, (&raw const SUBMIT).cast(), update.submit());
+    }
+    let owned = update.clone();
+    let turn = Turn::take();
+    xasync::pending_with(block, (&raw const SUBMIT).cast(), move || {
+        turn.wait();
+        let hr = owned.submit();
+        drop(turn);
+        if hr < 0 { Err(hr) } else { Ok(Vec::new()) }
+    })
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();

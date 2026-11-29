@@ -256,14 +256,25 @@ void keep(uint3 at : SV_DispatchThreadID) {
     }
     cells[at.y * CX + at.x] = float4(sum / 25.0, 1.0);
 }
+// The cells' mean by 256 threads (one thread alone summed all 2,304, one
+// after another, while the rest of the card waited at the barrier).
+groupshared float3 part[256];
 [RootSignature(RS)]
-[numthreads(1, 1, 1)]
-void mean() {
+[numthreads(256, 1, 1)]
+void mean(uint3 t : SV_GroupThreadID) {
     float3 sum = 0;
-    for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
-    float4 was = cells[CELLS];
-    float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    for (uint i = t.x; i < CELLS; i += 256) sum += cells[i].rgb;
+    part[t.x] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint half_ = 128; half_ > 0; half_ >>= 1) {
+        if (t.x < half_) part[t.x] += part[t.x + half_];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (t.x == 0) {
+        float4 was = cells[CELLS];
+        float3 now = part[0] / CELLS;
+        cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    }
 }
 #endif
 
@@ -278,8 +289,10 @@ void place(uint3 at : SV_DispatchThreadID) {
 #endif
 
 #ifdef GATHER
+// 16 x 2: a whole 32-lane warp a group (8 x 2 left half of each idle);
+// PX = 160 is 10 groups across, PY = 90 is 45 down.
 [RootSignature(RS)]
-[numthreads(8, 2, 1)]
+[numthreads(16, 2, 1)]
 void gather(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
     float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size);
@@ -754,7 +767,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
-                    run(&pass.gather, 20, 45, 1);
+                    run(&pass.gather, 10, 45, 1);
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
@@ -762,7 +775,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 // The points afresh, from this frame's depth: the diffuse
                 // stand-in makes them later in the frame.
                 run(&pass.place, 8, 9, 1);
-                run(&pass.gather, 20, 45, 1);
+                run(&pass.gather, 10, 45, 1);
                 run(&pass.reflect, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
             }
         }

@@ -3041,6 +3041,12 @@ fn host_texture_as(
         texture = None;
     }
     if let Some(t) = &texture {
+        // What every frame draws into keeps the card before the textures do.
+        if pc {
+            crate::host::residency_priority(&host.device, t, crate::host::RESIDENCY_LOW);
+        } else if d.flags & (TARGET | DEPTH | UNORDERED) != 0 {
+            crate::host::residency_priority(&host.device, t, crate::host::RESIDENCY_HIGH);
+        }
         if pc {
             MADE_IN_PC.set(true);
             use std::sync::atomic::Ordering::Relaxed;

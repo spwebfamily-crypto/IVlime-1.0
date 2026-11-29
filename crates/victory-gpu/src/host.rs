@@ -361,6 +361,31 @@ pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> window
 /// Times, microseconds and the longest of [`resident`].
 static RESIDENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// `D3D12_RESIDENCY_PRIORITY_HIGH`: render targets, depth and unordered-access
+/// textures, and the card copies of title buffers.
+pub(crate) const RESIDENCY_HIGH: u32 = 0xa000_0000;
+/// `D3D12_RESIDENCY_PRIORITY_LOW`: textures already made in the PC's memory.
+pub(crate) const RESIDENCY_LOW: u32 = 0x5000_0000;
+
+/// Sets `object`'s residency priority (`VICTORY_RESIDENCY_PRIORITY=0`: none
+/// set, all at the default, normal). Past the budget Windows moves memory of
+/// equal priority out of the card in no useful order; with these, textures
+/// go before the targets and the copies every draw reads (on an 8 GB card
+/// the process sits at its budget in long play).
+pub(crate) fn residency_priority(device: &ID3D12Device, object: &impl Interface, priority: u32) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_PRIORITY").is_none_or(|v| v != "0")) {
+        return;
+    }
+    let (Ok(device1), Ok(pageable)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    let objects = [Some(pageable)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY(priority as i32)];
+    // SAFETY: one live object of the device's and one priority, as counted.
+    let _ = unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
+}
+
 /// Whether memory the card was given stays with it while there is room (on
 /// by default; `VICTORY_KEEP_FREED=0`: it is given back as before). A shader
 /// that reads past a view (a raw load through a typed, structured or
@@ -4615,9 +4640,13 @@ impl Host {
         }
         let code = code.ok_or_else(windows::core::Error::empty)?;
         let list = || self.make_prelude().ok_or_else(windows::core::Error::empty);
-        // A megabyte of results: 262,144 pieces, 16 GB of declared ranges
-        // in one submission.
-        const RESULTS: u64 = 1 << 20;
+        // 16 MiB of results: 4,194,304 pieces. With the relay the area
+        // starts again only when no plan is on the card, and past half of it
+        // `card_results_low` waits for every flight: at 1 MiB (8 GB of
+        // compared ranges to half) that would be a whole-line wait about
+        // every eleven frames at some 730 MB compared a frame (an estimate,
+        // not measured); 16 MiB of the PC's memory makes it rare.
+        const RESULTS: u64 = 16 << 20;
         let (differs, data) = self.shared_buffer(RESULTS).ok_or_else(windows::core::Error::empty)?;
         name(&differs, || "card compare results".into());
         // SAFETY: the blob's own bytes; the root signature is inside the

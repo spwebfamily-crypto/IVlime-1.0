@@ -415,12 +415,21 @@ pub extern "C" fn __p___argv() -> *mut *mut *mut c_char {
 /// host's scheduler took pity, and the loading that waits for it with it
 /// (run stream-3: loads seen to be done 1.1 s late on average, 4.8 s at
 /// worst). `VICTORY_TITLE_PRIORITIES=0`: as the title sets them.
+///
+/// "Highest" becomes "above normal": the level of the thread that prepares
+/// the submissions and of its helpers (`VICTORY_HELPER_PRIORITY=1`), the
+/// frame's longest chain, which a title thread one step above can take the
+/// processor from on 6- and 8-core PCs (not measured yet). "Time critical"
+/// (the title's audio) stays as it is.
 fn title_priority(asked: i32) -> i32 {
     const IDLE: i32 = -15;
     const LOWEST: i32 = -2;
     const BELOW_NORMAL: i32 = -1;
+    const ABOVE_NORMAL: i32 = 1;
+    const HIGHEST: i32 = 2;
     match asked {
         IDLE..=LOWEST => BELOW_NORMAL,
+        HIGHEST => ABOVE_NORMAL,
         other => other,
     }
 }
@@ -683,12 +692,12 @@ mod host {
 mod tests {
     use super::*;
 
-    /// The title's idle and lowest threads run below normal; the others as
-    /// it sets them.
+    /// The title's idle and lowest threads run below normal, its highest
+    /// above normal; the others as it sets them.
     #[test]
     fn no_title_thread_waits_for_idle_processors() {
         let given: Vec<i32> = [-15, -2, -1, 0, 1, 2, 15].into_iter().map(title_priority).collect();
-        assert_eq!(given, [-1, -1, -1, 0, 1, 2, 15]);
+        assert_eq!(given, [-1, -1, -1, 0, 1, 1, 15]);
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
         std::thread::spawn(|| {
             // SAFETY: plain calls on this thread.
