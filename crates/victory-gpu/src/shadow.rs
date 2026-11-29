@@ -515,9 +515,16 @@ fn window_card_most() -> u64 {
 /// buffers at 2048 ([`default_card_limits_mb`]), moved the reads of the
 /// title's allocator off the bus: the release build's gameplay went from
 /// 3 to 21-25 fps (2026-11-26, log coolfox-20261126-140546).
+///
+/// From 6 GiB to under 8 GiB, at most 512 MiB: an 8 GB card (RTX 4060 and
+/// the like) reports a budget of about 7.0-7.5 GiB, so with the line at
+/// 8 GiB it had no window on the card and every such read crossed its
+/// narrower bus (PCIe 4.0 x8). Textures keep their room as before: a window
+/// goes up only while a fifth of the budget is free ([`window_room_for`]).
 fn default_window_card_mb(local_vram_budget: Option<u64>) -> u64 {
     match local_vram_budget.map(|b| b >> 20) {
         Some(mb) if mb >= 8 * 1024 => (mb * 9 / 100).min(1024),
+        Some(mb) if mb >= 6 * 1024 => (mb * 9 / 100).min(512),
         _ => 0,
     }
 }
@@ -6642,7 +6649,10 @@ mod window_tests {
     fn window_room_follows_the_budget() {
         const GIB: u64 = 1 << 30;
         assert_eq!(super::default_window_card_mb(None), 0);
-        assert_eq!(super::default_window_card_mb(Some(6 * GIB)), 0);
+        assert_eq!(super::default_window_card_mb(Some(5 * GIB)), 0);
+        assert_eq!(super::default_window_card_mb(Some(6 * GIB)), 512);
+        // An 8 GB card's typical budget.
+        assert_eq!(super::default_window_card_mb(Some(7300 << 20)), 512);
         assert_eq!(super::default_window_card_mb(Some(8 * GIB)), 737);
         assert_eq!(super::default_window_card_mb(Some(11229 << 20)), 1010);
         assert_eq!(super::default_window_card_mb(Some(24 * GIB)), 1024);

@@ -33,6 +33,11 @@ Start
    folder on another drive if C: is short of room. They are made again
    there on the next start.
 4. Use the Gráficos tab to select DirectX 12 or Vulkan and set resolution, FPS, textures and DLSS. Press Jogar.
+   "FSR do jogo" (experimental): the title's own FidelityFX upscaling, no Streamline needed, for AMD, Intel
+   or NVIDIA cards without DLSS; inactive while DLSS is on.
+   "Espera por pipelines" (Avançado): how long a frame waits for pipelines still being compiled (default
+   100 ms; the layer's own default is 500). Less waiting gives shorter hitches the first time a scene is
+   seen, but objects can appear a moment later.
    "Ajustes recomendados" (top right) checks this PC: graphics card and
    its memory, monitor resolution and refresh rate, RAM, processor threads
    and Windows' GPU scheduling. It shows what it found and what it would

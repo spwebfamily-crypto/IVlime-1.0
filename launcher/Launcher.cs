@@ -434,7 +434,7 @@ namespace Foxhound
     {
         public static bool IsGraphics(Opt option)
         {
-            return "|backend|resolution|display|fps|textures|vram|dlss|framegen|ambient|".Contains("|" + option.Key + "|");
+            return "|backend|resolution|display|fps|textures|vram|dlss|fsr|framegen|ambient|".Contains("|" + option.Key + "|");
         }
 
         public static Opt[] Options(Card card)
@@ -465,6 +465,10 @@ namespace Foxhound
                     new[] { "off", "dlaa", "quality", "balanced", "performance" },
                     new[] { "Desligado", "DLAA · resolução nativa", "Qualidade", "Equilibrado", "Desempenho" },
                     "No DirectX 12, o DLSS precisa de uma GPU NVIDIA RTX e da pasta NVIDIA Streamline."),
+                new Opt("fsr", "FSR do jogo", false, "off",
+                    new[] { "off", "quality", "balanced", "performance" },
+                    new[] { "Desligado", "Qualidade · experimental", "Equilibrado · experimental", "Desempenho · experimental" },
+                    "Upscaling FidelityFX do próprio jogo, sem Streamline: para GPUs AMD, Intel ou NVIDIA sem DLSS (não testado no Vulkan). Fica inativo enquanto o DLSS estiver ligado."),
                 new Opt("framegen", "Geração de quadros", false, "0",
                     card.Rtx50 ? new[] { "0", "1", "3", "4" } : new[] { "0", "1" },
                     card.Rtx50 ? new[] { "Desligada", "2×", "3× · experimental", "4× · experimental" }
@@ -476,9 +480,13 @@ namespace Foxhound
                 new Opt("profile", "Perfil de save", false, "1",
                     new[] { "1", "2", "3", "4" }, new[] { "Perfil 1", "Perfil 2", "Perfil 3", "Perfil 4" },
                     "Cada perfil guarda seu próprio progresso no diretório de dados do IVlime."),
-                new Opt("priority", "Prioridade", true, "normal",
-                    new[] { "normal", "above", "high" }, new[] { "Normal", "Acima da normal", "Alta" },
-                    "Define a prioridade do jogo para o Windows."),
+                new Opt("priority", "Prioridade", true, "auto",
+                    new[] { "auto", "normal", "above", "high" }, new[] { "Automática · acima da normal", "Normal", "Acima da normal", "Alta" },
+                    "Define a prioridade do jogo para o Windows. A automática é a testada: o runtime sobe para acima da normal."),
+                new Opt("pipewait", "Espera por pipelines", false, "100",
+                    new[] { "500", "100", "16" },
+                    new[] { "Completa · até 500 ms por quadro", "Equilibrada · até 100 ms", "Fluida · até 16 ms" },
+                    "Quanto um quadro espera por pipelines ainda em compilação. Menos espera dá menos travadas na primeira vez que uma cena aparece, mas objetos podem surgir um instante depois. Passes de tela inteira esperam sempre."),
                 new Opt("audit", "Auditoria de pipelines", false, "0",
                     new[] { "0", "1" }, new[] { "Desligada", "Registrar cobertura e tempo de quadro" },
                     "Registra pipelines solicitados e confirma a conclusão das listas de comandos na GPU."),
@@ -523,6 +531,7 @@ namespace Foxhound
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG",
             "VICTORY_PIPELINE_AUDIT", "DXVK_LOG_PATH", "VKD3D_SHADER_CACHE_PATH",
+            "VICTORY_PROCESS_PRIORITY", "VICTORY_FSR_PATH", "VICTORY_PIPELINE_WAIT_MS",
         };
 
         public static string Backend(Store s) { return s.Get("backend", "d3d12") == "vulkan" ? "vulkan" : "d3d12"; }
@@ -576,6 +585,13 @@ namespace Foxhound
                     if (fg != "1" && card.Rtx50) env["VICTORY_FRAMEGEN_FRAMES"] = fg;
                 }
             }
+            // The title's own FidelityFX upscaling at the chosen scale, when DLSS is not in use (no Streamline needed).
+            string fsr = s.Get("fsr", "off");
+            if (!env.ContainsKey("VICTORY_DLSS") && (fsr == "quality" || fsr == "balanced" || fsr == "performance"))
+            {
+                env["VICTORY_FSR_PATH"] = "1";
+                env["VICTORY_DLSS_MODE"] = fsr;
+            }
             double limit;
             if (double.TryParse(s.Get("vram", "auto"), out limit)) env["VICTORY_VRAM_BUDGET_MB"] = ((int)(limit * 1024)).ToString();
             string textures = s.Get("textures", "auto");
@@ -596,6 +612,11 @@ namespace Foxhound
             {
                 env["VICTORY_GAMERTAG"] = "Player " + profile;
             }
+            // Waiting for pipelines still being made, per frame (the layer's own default is 500 ms).
+            string pipewait = s.Get("pipewait", "100");
+            if (pipewait == "500" || pipewait == "100" || pipewait == "16") env["VICTORY_PIPELINE_WAIT_MS"] = pipewait;
+            // The runtime raises itself to "above normal" at startup unless told to stay as started.
+            if (s.Get("priority", "auto") == "normal") env["VICTORY_PROCESS_PRIORITY"] = "normal";
             if (s.Get("log", "full") == "warn") env["VICTORY_LOG"] = "warn";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
             foreach (string raw in s.Get("extra", "").Split('\n'))
@@ -755,12 +776,20 @@ namespace Foxhound
             bool generate = false;
             if (usable)
             {
-                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : card.Gb > 0 && card.Gb < 8 ? "balanced" : "quality"));
-                // Frame Generation: RTX 40 and later, with memory to spare and GPU scheduling on.
+                // (7.5, not 8: DXGI reports an 8 GB card as a little under 8 when the registry has no figure)
+                picks.Add(new KeyValuePair<string, string>("dlss", res == "4k" ? "performance" : card.Gb > 0 && card.Gb < 7.5 ? "balanced" : "quality"));
+                picks.Add(new KeyValuePair<string, string>("fsr", "off"));
+                // Frame Generation: RTX 40 and later, with memory to spare and GPU scheduling on. The Series S
+                // profile leaves room for it from 6 GB (README: a 6 GB VRAM limit, Series S, DLSS Quality, FG on,
+                // textures and faces intact, median 27.9 fps);
+                // the Series X profiles want 10.
                 if (series >= 40)
                 {
                     int scheduling = GpuScheduling();
-                    if (card.Gb < 10) notes.Add("Frame Generation is left off under 10 GB of card memory: it needs memory of its own.");
+                    double fgNeed = res == "1080" ? 5.5 : 9.5;
+                    if (card.Gb < fgNeed) notes.Add(res == "1080"
+                        ? "A geração de quadros fica desligada abaixo de 6 GB de VRAM: ela precisa de memória própria."
+                        : "A geração de quadros fica desligada abaixo de 10 GB de VRAM nos perfis Series X: ela precisa de memória própria.");
                     else if (scheduling == 0) notes.Add("Frame Generation is left off: turn on \"Hardware-accelerated GPU scheduling\" in Windows (Settings, System, Display, Graphics, Default graphics settings), restart Windows, then press this button again.");
                     else
                     {
@@ -771,11 +800,14 @@ namespace Foxhound
                 picks.Add(new KeyValuePair<string, string>("framegen", generate ? "1" : "0"));
             }
             else if (card.Nvidia && series >= 20 && Settings.StreamlineDir(store).Length == 0)
-                notes.Add("Para usar DLSS, configure o NVIDIA Streamline na aba Avançado.");
+                notes.Add("Para usar DLSS, configure o NVIDIA Streamline na aba Avançado. Sem ele, \"FSR do jogo\" (experimental) também reduz o custo da GPU.");
+            else if (card.Gb > 0)
+                notes.Add("Sem DLSS nesta placa ou API: \"FSR do jogo\" (experimental, aba Gráficos) reduz o custo da GPU se o FPS ficar abaixo de 30.");
             // 30 is the rate the layer holds; 40 and 60 are experimental (60 can stall).
             picks.Add(new KeyValuePair<string, string>("fps", "title"));
             picks.Add(new KeyValuePair<string, string>("vram", "auto"));
-            picks.Add(new KeyValuePair<string, string>("textures", card.Gb > 0 && card.Gb < 11 ? "ondemand" : "auto"));
+            // (not "ondemand" under 11 GB any more: on 6-8 GB cards it left textures and faces missing)
+            picks.Add(new KeyValuePair<string, string>("textures", "auto"));
             picks.Add(new KeyValuePair<string, string>("ambient", "0.8"));
             if (generate) notes.Add("Frame rate 30 with Frame Generation: 60 frames a second are shown.");
             if (ram > 0 && ram < 30) notes.Add(string.Format("{0:0} GB of RAM: the tested PC has 32 GB, and the game uses about 48 GB of memory in all. The page file must cover the rest (Play warns when it cannot).", ram));
@@ -928,6 +960,7 @@ namespace Foxhound
             if (boxes.TryGetValue("dlss", out option)) option.Enabled = dlss;
             if (boxes.TryGetValue("framegen", out option))
                 option.Enabled = dlss && card.DlssFrameGen && store.Get("dlss", "off") != "off";
+            if (boxes.TryGetValue("fsr", out option)) option.Enabled = !(dlss && store.Get("dlss", "off") != "off");
             if (boxes.TryGetValue("build", out option)) option.Enabled = Settings.DiagThere();
             filling = false;
         }
@@ -1456,8 +1489,11 @@ namespace Foxhound
             if (card.Gb > 0 && card.Gb < 11)
             {
                 if (!store.Has("resolution")) store.Set("resolution", "1080");
-                if (!store.Has("textures")) store.Set("textures", "ondemand");
+                // Textures stay "auto": on demand left the opening's textures and models missing on 6-8 GB cards.
+                // Installs whose first start set "ondemand" by this rule are moved back once.
+                if (!store.Has("textures_auto_v2") && store.Get("textures", "auto") == "ondemand") store.Set("textures", "auto");
             }
+            if (!store.Has("textures_auto_v2")) { store.Set("textures_auto_v2", "1"); store.Save(); }
             TabControl tabs = new TabControl();
             tabs.Location = new Point(x, 124);
             tabs.Size = new Size(w, 400);
@@ -1526,6 +1562,8 @@ namespace Foxhound
                 store.Save();
                 if (game != null && !quitting) { e.Cancel = true; Hide(); }
             };
+            // A Streamline folder beside the launcher or in VICTORY_STREAMLINE_DIR is taken when none is set.
+            if (Settings.StreamlineDir(store).Length == 0) { FindStreamline(); store.Save(); }
             ShowPaths();
             panel.Fill();
         }
@@ -1998,6 +2036,8 @@ namespace Foxhound
                 IntPtr h = game.MainWindowHandle;
                 if (h == IntPtr.Zero) return;
                 window = h;
+                // Again now that the runtime's own startup setting is behind it.
+                SetPriority();
                 if (loading != null) { loading.Close(); loading = null; }
             }
         }
@@ -2029,8 +2069,10 @@ namespace Foxhound
             if (game == null) return;
             try
             {
-                string p = store.Get("priority", "normal");
-                game.PriorityClass = p == "high" ? ProcessPriorityClass.High : p == "above" ? ProcessPriorityClass.AboveNormal : ProcessPriorityClass.Normal;
+                // "auto": what the runtime sets itself (above normal), the tested setting.
+                string p = store.Get("priority", "auto");
+                game.PriorityClass = p == "high" ? ProcessPriorityClass.High
+                    : p == "above" || p == "auto" ? ProcessPriorityClass.AboveNormal : ProcessPriorityClass.Normal;
             }
             catch (Exception) { }
         }

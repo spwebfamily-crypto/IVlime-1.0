@@ -525,11 +525,14 @@ fn start(p: &Arc<Pending>, priority: u8) {
 /// Workers that make passes over the screen alone, besides the others.
 const SCREEN_WORKERS: usize = 2;
 
-fn next(screens_only: bool) -> Arc<Pending> {
+/// The next pipeline to make, and whether a draw asked for it (it came from
+/// the screen or requested list, which [`Queue::pop`] takes first).
+fn next(screens_only: bool) -> (Arc<Pending>, bool) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        let asked = !queue.screen.is_empty() || (!screens_only && !queue.requested.is_empty());
         if let Some(p) = queue.pop(screens_only, slow_limit()) {
-            return p;
+            return (p, asked);
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -573,15 +576,32 @@ fn workers() -> bool {
                     // and the streaming one, which is below normal itself
                     // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
                     let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
-                    // SAFETY: a plain call on our own thread.
-                    unsafe {
+                    // A pipeline a draw is waiting for is made at normal
+                    // priority: at the lowest, the title's busy threads kept
+                    // the worker off the processor while the draw waited
+                    // (`VICTORY_PIPELINE_RAISE=0`: lowest for all, as before).
+                    let raise = lowest && std::env::var_os("VICTORY_PIPELINE_RAISE").is_none_or(|v| v != "0");
+                    let set_priority = |priority| {
+                        // SAFETY: a plain call on our own thread.
+                        unsafe {
+                            use windows::Win32::System::Threading::*;
+                            let _ = SetThreadPriority(GetCurrentThread(), priority);
+                        }
+                    };
+                    {
                         use windows::Win32::System::Threading::*;
-                        let priority = if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
-                        let _ = SetThreadPriority(GetCurrentThread(), priority);
+                        set_priority(if lowest { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL });
                     }
                     loop {
-                        let p = next(screens_only);
+                        let (p, asked) = next(screens_only);
+                        let raised = raise && asked;
+                        if raised {
+                            set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_NORMAL);
+                        }
                         p.make();
+                        if raised {
+                            set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_LOWEST);
+                        }
                         if p.was_slow.load(Ordering::Relaxed) {
                             let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
                             queue.slow_now -= 1;
