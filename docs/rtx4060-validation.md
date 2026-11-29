@@ -7,7 +7,7 @@ O launcher confirma a criação do dispositivo antes de preparar os shaders. `--
 ## Cobertura de pipelines
 
 1. Ative **Pipeline audit** ou use `--audit`. Use o mesmo save, Series S, mesmas opções de imagem e geração de quadros desligada nas APIs. Separe a primeira execução e a cutscene dos trechos medidos.
-2. Faça três passagens de 60 s em cada trecho. Cubra interior, rua com tráfego e costa ou água. Guarde os logs de todas as passagens e as capturas de imagem. Inclua o FoxHound v0.8 com a mesma instrumentação na descoberta. Para obter essa referência, aplique o commit de instrumentação sobre o tag v0.8 em uma cópia de trabalho e compile com a toolchain do projeto.
+2. Faça três passagens de 60 s em cada trecho. Cubra interior, rua com tráfego e costa ou água. Guarde os logs de todas as passagens e as capturas de imagem. Inclua o FoxHound v0.8 com a mesma instrumentação na descoberta. Para obter essa referência, aplique o commit de instrumentação `72a198db` sobre o tag v0.8 em uma cópia de trabalho e compile com a toolchain do projeto.
 3. Congele a lista de referência com `Measure-PipelineCoverage.ps1 -Reference referência.txt -DiscoveryLogs <logs da descoberta>`. Use os logs da rodada independente de aceite em `-DirectXLogs` e `-VulkanLogs` com a mesma `-Reference`.
 4. Opcionalmente, passe `-Segments` com um arquivo JSON contendo uma lista de objetos `Name`, `Log`, `Start` e `End`. Use timestamps ISO 8601 nos limites de cada trecho. O relatório calcula FPS renderizado e p95 pelos intervalos registrados. Registre também o tempo de cutscene, a VRAM e 20 minutos de gameplay contínuo por API.
 

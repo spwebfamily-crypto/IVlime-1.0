@@ -49,6 +49,17 @@ namespace Foxhound
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("dxgi.dll")] public static extern int CreateDXGIFactory1([In] ref Guid iid, out IDxgiFactory1 factory);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetShortPathName(string path, StringBuilder result, int capacity);
+
+        public static string DriverPath(string path)
+        {
+            // The Windows vkd3d build uses narrow strings for its disk cache.
+            StringBuilder shortPath = new StringBuilder(32768);
+            uint length = GetShortPathName(path, shortPath, shortPath.Capacity);
+            return length > 0 && length < shortPath.Capacity ? shortPath.ToString() : path;
+        }
     }
 
     // DXGI's list of graphics adapters (only the calls the card choice makes; the others hold their
@@ -516,6 +527,7 @@ namespace Foxhound
             "VICTORY_FRAME_INTERVAL_MS", "VICTORY_RECORD", "VICTORY_LOG", "VICTORY_GAME_DIR", "VICTORY_LEVELS_ON_DEMAND", "VICTORY_RIPE_BLOCKS",
             "VICTORY_AMBIENT", "VICTORY_AMBIENT_AIR", "VICTORY_AMBIENT_SPECULAR", "VICTORY_DISPLAY", "VICTORY_LAUNCHER_KEYS", "VICTORY_CONTROLS_FILE",
             "VICTORY_PLACED_ORDER", "VICTORY_FRAMEGEN_FRAMES", "VICTORY_DATA_DIR", "VICTORY_GAMERTAG",
+            "VICTORY_PIPELINE_AUDIT", "DXVK_LOG_PATH", "VKD3D_SHADER_CACHE_PATH",
         };
 
         public static string Backend(Store s) { return s.Get("backend", "d3d12") == "vulkan" ? "vulkan" : "d3d12"; }
@@ -614,8 +626,6 @@ namespace Foxhound
             {
                 env["VICTORY_DLSS"] = "0";
                 env["VICTORY_FRAMEGEN"] = "0";
-                env["VKD3D_SHADER_CACHE_PATH"] = env["VICTORY_CACHE_DIR"];
-                env["DXVK_LOG_PATH"] = Store.LogDir;
             }
             return env;
         }
@@ -1722,6 +1732,11 @@ namespace Foxhound
             {
                 Directory.CreateDirectory(Store.LogDir);
                 Directory.CreateDirectory(env["VICTORY_CACHE_DIR"]);
+                if (runBackend == "vulkan")
+                {
+                    env["VKD3D_SHADER_CACHE_PATH"] = Native.DriverPath(env["VICTORY_CACHE_DIR"]);
+                    env["DXVK_LOG_PATH"] = Native.DriverPath(Store.LogDir);
+                }
                 runBinary = PrepareBinary(runBackend);
                 Dictionary<string, string> toolEnv = new Dictionary<string, string>(env, StringComparer.OrdinalIgnoreCase);
                 FileInfo layer = new FileInfo(runBinary);
