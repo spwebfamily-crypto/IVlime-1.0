@@ -2,7 +2,7 @@
 
 IVlime é uma camada de compatibilidade experimental para Windows baseada no FoxHound v0.8. O perfil automático começa em 1080p para a RTX 4060 de 8 GB. O launcher oferece DirectX 12 como padrão, Vulkan via vkd3d-proton e uma opção para registrar a cobertura dos pipelines e o tempo de cada quadro renderizado.
 
-A meta de validação é executar pelo menos 90% dos pipelines observados no roteiro em **cada API** e sustentar 30 FPS renderizados na RTX 4060. Consulte o [roteiro de validação](docs/rtx4060-validation.md).
+Na RTX 4060 desktop, o launcher oferece perfis DirectX 12 em **1080p Equilibrado**, **1080p Desempenho** e **1440p experimental**, com DLSS, geração de quadros 2× e prioridade Alta. Os perfis ainda estão em validação. Consulte o [roteiro e as medições](docs/rtx4060-validation.md).
 
 Em testes isolados na RTX 4060, quatro de cinco shaders de sombra tiveram DXIL validado e pipeline criado em DirectX 12 e Vulkan. A cobertura de 90%, a meta de 30 FPS e a estabilidade dentro do jogo ainda estão em validação.
 

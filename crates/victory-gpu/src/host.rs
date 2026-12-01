@@ -9878,6 +9878,9 @@ impl Meter {
         late_line(frames);
         crate::queue::behind_line(frames);
         crate::streamline::line(frames);
+        if crate::pipeline::audit::on() && let Some(host) = host() {
+            host.log_video_memory("during pipeline audit");
+        }
         card_clock_line(frames, ms);
         two_queues::line(frames);
         #[cfg(feature = "diagnostics")]

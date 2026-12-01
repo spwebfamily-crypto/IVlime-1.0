@@ -2408,10 +2408,7 @@ impl State {
             index
         } else {
             let shadow = address.and_then(|a| find(a).map(|s| (a, s)));
-            let Some(index) = host.dynamic(1).or_else(|| {
-                crate::host::settle_for_fence();
-                host.dynamic(1)
-            }) else {
+            let Some(index) = host.dynamic_for_draw(1) else {
                 return false;
             };
             self.dynamic.push((key.0, host.id(), index, 1));
@@ -2484,10 +2481,7 @@ impl State {
             index
         } else {
             let shadow = address.and_then(|a| crate::shadow::find(a, 1).map(|s| (a, s)));
-            let Some(index) = host.dynamic(1).or_else(|| {
-                crate::host::settle_for_fence();
-                host.dynamic(1)
-            }) else {
+            let Some(index) = host.dynamic_for_draw(1) else {
                 return false;
             };
             self.dynamic.push((key.0, host.id(), index, 1));
@@ -3383,13 +3377,19 @@ impl State {
         let bytes_at_most = if required || asked.is_some() {
             bytes_at_most
         } else {
-            crate::residency::prefetch_limit(
+            let limit = crate::residency::prefetch_limit(
                 bytes_at_most,
                 pressured,
                 crate::residency::critical_commit(),
                 crate::residency::limited_host_ram(),
                 crate::texture::live_staging_bytes(),
-            )
+            );
+            if room && let Some([budget, used, ..]) = memory {
+                let spent = SPENT.load(Ordering::Relaxed);
+                limit.min(spent.saturating_add(crate::resource::texture_prefetch_headroom(budget, used)))
+            } else {
+                limit
+            }
         };
 
         // A frame's runs of the pass (its own and the early ones, not those
@@ -4826,10 +4826,7 @@ impl State {
                 made.push((slot, first * 32));
                 continue;
             }
-            let Some(first) = host.dynamic(n).or_else(|| {
-                crate::host::settle_for_fence();
-                host.dynamic(n)
-            }) else {
+            let Some(first) = host.dynamic_for_draw(n) else {
                 // No room: the draw must not run with the title's own
                 // offsets (slots never made for it); `bind` drops it.
                 made.push((slot, u32::MAX));

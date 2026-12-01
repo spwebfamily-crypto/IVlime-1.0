@@ -116,6 +116,7 @@ pub fn run(
 
     if execute {
         check_cpu_features()?;
+        victory_hle::runtime::set_process_priority();
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();

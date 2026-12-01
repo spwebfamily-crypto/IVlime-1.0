@@ -121,7 +121,14 @@ namespace Foxhound
     // launcher.ini: key=value lines; in a value a line break is written as \n, a backslash as two.
     class Store
     {
-        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FoxHound-RTX4060");
+        public static readonly string Dir = ResolveDir();
+        static string ResolveDir()
+        {
+            string isolated = Environment.GetEnvironmentVariable("IVLIME_HOME");
+            return string.IsNullOrWhiteSpace(isolated)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FoxHound-RTX4060")
+                : Path.GetFullPath(isolated);
+        }
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         static string File_ { get { return Path.Combine(Dir, "launcher.ini"); } }
@@ -350,6 +357,7 @@ namespace Foxhound
         // DLSS Frame Generation: GeForce RTX 40 and later; Multi Frame Generation (3x, 4x): RTX 50.
         public bool DlssFrameGen { get { return Series >= 40; } }
         public bool Rtx50 { get { return Series == 50; } }
+        public bool Desktop4060 { get { return Series == 40 && Model == 60 && !TiOrSuper && !Laptop; } }
 
         // How much the card can draw, as a class: 0 entry (RTX 3050, 3060, 2060, 2070, 4050, 4060, 5050),
         // 1 middle (3060 Ti, 3070, 2080, 4060 Ti, 5060), 2 upper (3080 and up, 4070 and up, 5070 and up);
@@ -634,7 +642,7 @@ namespace Foxhound
                 {
                     env["VICTORY_FRAMEGEN"] = "1";
                     // 3x and 4x: Multi Frame Generation, RTX 50 only (the layer asks no more than the card can).
-                    if (fg != "1" && card.Rtx50) env["VICTORY_FRAMEGEN_FRAMES"] = fg;
+                    env["VICTORY_FRAMEGEN_FRAMES"] = fg != "1" && card.Rtx50 ? fg : "2";
                 }
             }
             // The title's own FidelityFX upscaling at the chosen scale, when DLSS is not in use (no Streamline needed).
@@ -673,7 +681,8 @@ namespace Foxhound
             string pipewait = s.Get("pipewait", "100");
             if (pipewait == "500" || pipewait == "100" || pipewait == "16") env["VICTORY_PIPELINE_WAIT_MS"] = pipewait;
             // The runtime raises itself to "above normal" at startup unless told to stay as started.
-            if (s.Get("priority", "auto") == "normal") env["VICTORY_PROCESS_PRIORITY"] = "normal";
+            string priority = s.Get("priority", "auto");
+            if (priority == "high" || priority == "normal") env["VICTORY_PROCESS_PRIORITY"] = priority;
             if (s.Get("log", "full") == "warn") env["VICTORY_LOG"] = "warn";
             if (Diag(s)) env["VICTORY_RECORD"] = CaptureDir;
             foreach (string raw in s.Get("extra", "").Split('\n'))
@@ -1450,6 +1459,9 @@ namespace Foxhound
         Process game;          // the running title
         Process tool;          // a preparing tool
         volatile bool cancelled;
+        volatile bool skippedWarm;
+        long priorityCheckedAt;
+        bool priorityErrorLogged;
         StreamWriter log;
         string logPath = "";
         IntPtr window = IntPtr.Zero;
@@ -1566,7 +1578,11 @@ namespace Foxhound
             // Quick presets: one click sets the graphics lists together.
             Label presetLabel = Theme.Label("Predefinição", Theme.Body, Theme.Text);
             presetLabel.Location = new Point(x, 129);
-            string[][] presets = {
+            string[][] presets = card.Desktop4060 ? new[] {
+                new[] { "performance", "1080p Perf.", "Series S, DirectX 12, DLSS Desempenho e geração 2×." },
+                new[] { "balanced", "1080p Eq.", "Series S, DirectX 12, DLSS Equilibrado e geração 2×." },
+                new[] { "quality", "1440p Exp.", "Series X, DirectX 12, DLSS Equilibrado e geração 2×. Perfil experimental." },
+            } : new[] {
                 new[] { "performance", "Desempenho", "Menor custo: 1080p, upscaling em Desempenho, luz constante, sem reflexos estimados." },
                 new[] { "balanced", "Equilibrado", "O recomendado para esta placa, com a luz estimada." },
                 new[] { "quality", "Qualidade", "Imagem mais nítida: perfil Series X quando a placa permite, DLAA ou DLSS Qualidade." },
@@ -1773,6 +1789,24 @@ namespace Foxhound
         // advanced lists stay as they are.
         void ApplyPreset(string which, string title)
         {
+            if (card.Desktop4060)
+            {
+                store.Set("backend", "d3d12");
+                store.Set("resolution", which == "quality" ? "1440" : "1080");
+                store.Set("dlss", which == "performance" ? "performance" : "balanced");
+                store.Set("framegen", "1");
+                store.Set("priority", "high");
+                store.Set("fsr", "off");
+                store.Set("fps", "title");
+                store.Set("textures", "auto");
+                store.Set("raytracing", "off");
+                store.Save();
+                panel.Fill();
+                advancedPanel.Fill();
+                string issue = FrameGenIssue();
+                status.Text = issue ?? ("Predefinição " + title + " aplicada.");
+                return;
+            }
             bool dlss = Settings.DlssUsable(store, card);
             bool roomy = card.Gb >= 11 && card.Class != 0;
             bool generate = dlss && card.DlssFrameGen && card.Gb >= 5.5 && Recommended.GpuScheduling() != 0;
@@ -1818,6 +1852,20 @@ namespace Foxhound
             status.Text = "Predefinição \"" + title + "\" aplicada. Ajuste qualquer opção abaixo se quiser.";
         }
 
+        string FrameGenIssue()
+        {
+            if (store.Get("framegen", "0") == "0") return null;
+            if (Settings.Backend(store) != "d3d12") return "A geração de quadros DLSS requer DirectX 12.";
+            if (store.Get("dlss", "off") == "off") return "Ative DLSS para usar a geração de quadros.";
+            if (card.Gb > 0 && !card.DlssFrameGen) return "A geração de quadros DLSS requer GeForce RTX 40 ou posterior.";
+            string folder = Settings.StreamlineDir(store);
+            string[] required = { "sl.dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll" };
+            if (folder.Length == 0 || Array.Exists(required, name => !File.Exists(Path.Combine(folder, name))))
+                return "Configure o Streamline completo na aba Avançado para ativar DLSS e geração de quadros.";
+            if (Recommended.GpuScheduling() == 0) return "Ative o agendamento de GPU acelerado por hardware e reinicie o Windows.";
+            return null;
+        }
+
         // What this PC has that the game needs, each line marked OK or with what to do.
         void SystemCheck()
         {
@@ -1841,6 +1889,8 @@ namespace Foxhound
                 : "Agendamento de GPU acelerado por hardware: não foi possível ler.");
             string exe = store.Get("game_exe", "");
             line(exe.Length > 0 && File.Exists(exe), exe.Length > 0 && File.Exists(exe) ? "Pasta do jogo: " + Path.GetDirectoryName(exe) : "Pasta do jogo não escolhida.");
+            string fgIssue = FrameGenIssue();
+            if (fgIssue != null) line(false, fgIssue);
             if (card.Nvidia)
                 line(Settings.StreamlineDir(store).Length > 0, Settings.StreamlineDir(store).Length > 0
                     ? "NVIDIA Streamline encontrado: DLSS disponível no DirectX 12."
@@ -2004,10 +2054,13 @@ namespace Foxhound
                 env["VICTORY_LOG"] = "info";
             }
             env["VICTORY_GAME_DIR"] = Path.GetDirectoryName(exe);
+            string fgIssue = FrameGenIssue();
+            if (fgIssue != null) status.Text = fgIssue;
             string console = Settings.SeriesS(store) ? "series-s" : "series-x";
             cancelled = false;
+            skippedWarm = false;
             loading = new LoadingForm();
-            loading.Skipped += delegate { EndProcess(tool); };
+            loading.Skipped += delegate { skippedWarm = true; EndProcess(tool); };
             loading.Cancelled += delegate { cancelled = true; EndProcess(tool); EndProcess(game); };
             loading.Show();
             Hide();
@@ -2051,7 +2104,7 @@ namespace Foxhound
                 string before = File.Exists(stampFile) ? File.ReadAllText(stampFile) : "";
                 string prepLog = Path.Combine(Store.LogDir, "prepare-" + runBackend + ".log");
                 File.WriteAllText(prepLog, "");
-                Stage("Verificando API gráfica", runBackend, -1, 0);
+                Stage("Verificando API gráfica", FrameGenIssue() ?? runBackend, -1, 0);
                 int checkedBackend = RunTool("backend-check " + runBackend, toolEnv, prepLog, delegate { });
                 if (cancelled) { Ui(delegate { BackToLauncher("Operação cancelada."); }); return; }
                 if (checkedBackend != 0) throw new IOException("Graphics device check failed. See " + prepLog);
@@ -2081,7 +2134,7 @@ namespace Foxhound
                 Stage("Compilando pipelines", "Those earlier runs asked for. Seconds; much longer after an update of Foxhound or of the graphics driver.", -1, 0);
                 int known = -1;
                 Ui(delegate { if (loading != null) loading.CanSkip(true); });
-                RunTool("warm --jobs " + Math.Max(1, jobs * 2 / 3), toolEnv, prepLog, delegate(string line)
+                int warmed = RunTool("warm --jobs " + Math.Max(1, jobs * 2 / 3), toolEnv, prepLog, delegate(string line)
                 {
                     Match k = Regex.Match(line, @"^(\d+) pipelines known");
                     if (k.Success) known = int.Parse(k.Groups[1].Value);
@@ -2096,6 +2149,11 @@ namespace Foxhound
                 });
                 Ui(delegate { if (loading != null) loading.CanSkip(false); });
                 if (cancelled) { Ui(delegate { BackToLauncher("Operação cancelada."); }); return; }
+                if (warmed != 0 && !skippedWarm)
+                {
+                    Ui(delegate { BackToLauncher("A preparação de pipelines falhou. Consulte " + prepLog); });
+                    return;
+                }
                 if (prepareOnly)
                 {
                     Ui(delegate { if (loading != null) { loading.Close(); loading = null; } Application.Exit(); });
@@ -2210,6 +2268,8 @@ namespace Foxhound
                 p2.Start();
                 p2.BeginOutputReadLine(); p2.BeginErrorReadLine();
                 game = p2;
+                priorityCheckedAt = 0;
+                priorityErrorLogged = false;
                 SetPriority();
                 window = IntPtr.Zero;
                 watch.Start();
@@ -2274,6 +2334,15 @@ namespace Foxhound
                     : "The title ended (code " + code + "). Log: " + Path.GetFileName(logPath));
                 return;
             }
+            if (store.Get("priority", "auto") == "high")
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (now - priorityCheckedAt >= Stopwatch.Frequency)
+                {
+                    priorityCheckedAt = now;
+                    SetPriority();
+                }
+            }
             if (window == IntPtr.Zero)
             {
                 game.Refresh();
@@ -2315,10 +2384,22 @@ namespace Foxhound
             {
                 // "auto": what the runtime sets itself (above normal), the tested setting.
                 string p = store.Get("priority", "auto");
-                game.PriorityClass = p == "high" ? ProcessPriorityClass.High
+                ProcessPriorityClass expected = p == "high" ? ProcessPriorityClass.High
                     : p == "above" || p == "auto" ? ProcessPriorityClass.AboveNormal : ProcessPriorityClass.Normal;
+                game.Refresh();
+                if (game.PriorityClass == expected) return;
+                game.PriorityClass = expected;
+                if (log != null) lock (log) { log.WriteLine("Prioridade do jogo: " + game.PriorityClass); }
             }
-            catch (Exception) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception e)
+            {
+                if (!priorityErrorLogged && log != null)
+                {
+                    priorityErrorLogged = true;
+                    lock (log) { log.WriteLine("Não foi possível aplicar a prioridade: " + e.Message); }
+                }
+            }
         }
 
         void OpenMenu()

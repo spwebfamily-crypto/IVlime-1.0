@@ -6,7 +6,7 @@ param(
     [string[]] $DiscoveryLogs,
     [Parameter(Mandatory, ParameterSetName = 'Measure')]
     [string[]] $DirectXLogs,
-    [Parameter(Mandatory, ParameterSetName = 'Measure')]
+    [Parameter(ParameterSetName = 'Measure')]
     [string[]] $VulkanLogs,
     [Parameter(ParameterSetName = 'Measure')]
     [string] $Segments
@@ -60,7 +60,7 @@ if ($ids.Count -eq 0 -or @($ids | Where-Object { $_ -notmatch '^[0-9a-f]{32}$' }
     throw "The reference must contain one pipeline ID per line: $Reference"
 }
 $d3d12 = Read-Audit $DirectXLogs 'd3d12'
-$vulkan = Read-Audit $VulkanLogs 'vulkan'
+$vulkan = if ($VulkanLogs) { Read-Audit $VulkanLogs 'vulkan' }
 
 function Measure-Coverage([hashtable] $Audit) {
     $missing = @(
@@ -117,7 +117,7 @@ function Measure-Segment($Segment) {
 
 [pscustomobject]@{
     DirectX12 = Measure-Coverage $d3d12
-    Vulkan = Measure-Coverage $vulkan
+    Vulkan = if ($vulkan) { Measure-Coverage $vulkan }
     Segments = if ($Segments) {
         @(Get-Content -LiteralPath $Segments -Raw | ConvertFrom-Json | ForEach-Object { Measure-Segment $_ })
     } else { @() }
