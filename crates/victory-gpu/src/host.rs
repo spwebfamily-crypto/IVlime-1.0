@@ -1030,7 +1030,7 @@ pub fn backend_check(expected: &str) -> Result<String, String> {
     if !matches!(expected, "d3d12" | "vulkan") {
         return Err(format!("unknown backend: {expected}"));
     }
-    let _host = host().ok_or("could not create the host graphics device")?;
+    let host = host().ok_or("could not create the host graphics device")?;
     let module = |name: &str| {
         let name: Vec<_> = name.encode_utf16().chain([0]).collect();
         let mut path = [0u16; 32768];
@@ -1055,7 +1055,11 @@ pub fn backend_check(expected: &str) -> Result<String, String> {
     if expected == "d3d12" && beside_executable {
         return Err(format!("unexpected local D3D12 runtime: {d3d12}"));
     }
-    Ok(format!("backend: {expected}; D3D12 runtime: {d3d12}; Vulkan loader: {}", vulkan.as_deref().unwrap_or("-")))
+    let gpu_upload = if host.mapped_card_memory() { "supported" } else { "unavailable" };
+    Ok(format!(
+        "backend: {expected}; D3D12 runtime: {d3d12}; Vulkan loader: {}; GPU upload heap: {gpu_upload}",
+        vulkan.as_deref().unwrap_or("-")
+    ))
 }
 
 fn create() -> windows::core::Result<Host> {

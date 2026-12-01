@@ -74,3 +74,28 @@ depende de uma rodada independente com a referência congelada.
 A skill REA 6.7.0 identificou o executável local como PE x64 e registrou
 a identidade do arquivo. O diagnóstico de Wave64 veio das mensagens do
 tradutor no runtime. O host D3D12 informou waves de 32 lanes.
+
+## Memória e armazenamento
+
+O IVlime usa o orçamento DXGI para gerenciar cópias de texturas e buffers.
+Quando a margem de VRAM para prefetch se esgota, a passagem especulativa
+pode criar texturas na memória compartilhada disponível e reavalia o espaço
+após cada 32 MiB de uploads. A leitura da memória compartilhada pela GPU
+passa pelo barramento e seu custo deve ser medido em jogo.
+
+O teste `victory.exe backend-check d3d12` informa se o driver oferece heaps
+GPU upload. Eles são uma possibilidade de acesso da CPU à memória da GPU.
+O caminho de buffers mapeados continua configurável e requer validação de
+desempenho e integridade para cada uso.
+
+O IVlime implementa as filas de armazenamento solicitadas pelo jogo Xbox.
+Os fluxos zlib e BCPack são descomprimidos na CPU. Os buffers temporários
+dos workers são reutilizados e os dados válidos são sobrescritos antes de
+serem lidos. Um ensaio sintético com 256 MiB agregados em blocos de 256 KiB
+mediu medianas de 9,07 ms antes e 4,86 ms depois nessa etapa de memória.
+O resultado não mede o tempo total de carregamento ou o FPS no jogo.
+
+O shader `6b82bc7d22016cb5` continua sem tradução Wave32. Ele declara
+32 KiB de LDS e precisa de memória temporária adicional para sincronizar as
+metades da wave. O tradutor recusa programas cujo LDS, incluindo o espaço
+de sincronização, excede o limite de 32 KiB.

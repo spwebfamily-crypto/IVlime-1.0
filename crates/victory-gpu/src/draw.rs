@@ -3256,10 +3256,16 @@ impl State {
         // makes room again: so the slots are still looked at (the pass
         // returned here, and a slot whose texture had been streamed out
         // kept its host copy for as long as the card was full).
-        let mut room = crate::resource::room(memory);
+        let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
+        let prefer_shared = !required && asked.is_none();
+        let (mut room, mut pc_room) = texture_memory_room(
+            crate::resource::room(memory),
+            crate::resource::pc_room(memory),
+            prefer_shared,
+            memory,
+        );
         // Without room on the card: made in the PC's memory while it has room
         // (`resource::textures_in_pc`).
-        let mut pc_room = !room && crate::resource::pc_room(memory);
         // Bytes uploaded by this pass since the card was last asked
         // whether it has room: asked again every 32 MiB (a pass may upload
         // 192 MB and more, and one asking a pass let the queue run some
@@ -3298,7 +3304,6 @@ impl State {
         if room {
             before(0, || host.texture_slots_waiting(frame));
         }
-        let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         // (And what the queue knew of each, `known`: see `Tells`.)
         let (mut due, mut known, census) =
             before(2, || host.texture_slots_due_known(frame, if baking { 1 << 16 } else { 4096 }));
@@ -3839,8 +3844,14 @@ impl State {
             if since_asked >= 32 << 20 && (room || pc_room) {
                 since_asked = 0;
                 let memory = crate::host::host().and_then(|h| h.video_memory());
-                room = rest(6, || crate::resource::room(memory));
-                pc_room = !room && crate::resource::pc_room(memory);
+                (room, pc_room) = rest(6, || {
+                    texture_memory_room(
+                        crate::resource::room(memory),
+                        crate::resource::pc_room(memory),
+                        prefer_shared,
+                        memory,
+                    )
+                });
             }
             HEAP_TEXTURE_BYTES.fetch_add(bytes, Ordering::Relaxed);
             HEAP_TEXTURES.fetch_add(1, Ordering::Relaxed);
@@ -6318,9 +6329,39 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+/// A speculative pass can put new textures in shared memory when the local
+/// prefetch budget is exhausted. This also covers `resource::room`'s texture
+/// floor, which can say there is local room even above the DXGI budget.
+fn texture_memory_room(
+    local_room: bool,
+    shared_room: bool,
+    prefer_shared: bool,
+    memory: Option<[u64; 4]>,
+) -> (bool, bool) {
+    let local_full = memory.is_some_and(|[budget, used, ..]| {
+        crate::resource::texture_prefetch_headroom(budget, used) == 0
+    });
+    let local = local_room && !(prefer_shared && shared_room && local_full);
+    (local, !local && shared_room)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::staging_budget_per_frame;
+    use super::{staging_budget_per_frame, texture_memory_room};
+
+    #[test]
+    fn speculative_textures_use_available_shared_memory_at_the_local_margin() {
+        const MIB: u64 = 1 << 20;
+        let memory = |used| Some([7000 * MIB, used * MIB, 15000 * MIB, 3000 * MIB]);
+        assert_eq!(texture_memory_room(true, true, true, memory(6700)), (true, false));
+        assert_eq!(texture_memory_room(true, true, true, memory(6744)), (false, true));
+        assert_eq!(texture_memory_room(true, true, true, memory(7200)), (false, true));
+        assert_eq!(texture_memory_room(true, false, true, memory(7200)), (true, false));
+        assert_eq!(texture_memory_room(true, true, false, memory(7200)), (true, false));
+        assert_eq!(texture_memory_room(false, true, false, memory(7200)), (false, true));
+        assert_eq!(texture_memory_room(false, false, true, memory(7200)), (false, false));
+        assert_eq!(texture_memory_room(true, true, true, None), (true, false));
+    }
 
     #[test]
     fn a_frames_pass_runs_share_the_texspk_cap() {
