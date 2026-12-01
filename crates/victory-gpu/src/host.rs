@@ -1030,7 +1030,7 @@ pub fn backend_check(expected: &str) -> Result<String, String> {
     if !matches!(expected, "d3d12" | "vulkan") {
         return Err(format!("unknown backend: {expected}"));
     }
-    let _host = host().ok_or("could not create the host graphics device")?;
+    let host = host().ok_or("could not create the host graphics device")?;
     let module = |name: &str| {
         let name: Vec<_> = name.encode_utf16().chain([0]).collect();
         let mut path = [0u16; 32768];
@@ -1055,7 +1055,11 @@ pub fn backend_check(expected: &str) -> Result<String, String> {
     if expected == "d3d12" && beside_executable {
         return Err(format!("unexpected local D3D12 runtime: {d3d12}"));
     }
-    Ok(format!("backend: {expected}; D3D12 runtime: {d3d12}; Vulkan loader: {}", vulkan.as_deref().unwrap_or("-")))
+    let gpu_upload = if host.mapped_card_memory() { "supported" } else { "unavailable" };
+    Ok(format!(
+        "backend: {expected}; D3D12 runtime: {d3d12}; Vulkan loader: {}; GPU upload heap: {gpu_upload}",
+        vulkan.as_deref().unwrap_or("-")
+    ))
 }
 
 fn create() -> windows::core::Result<Host> {
@@ -2403,11 +2407,10 @@ static CARD_WORK: Mutex<Option<CardWork>> = Mutex::new(None);
 /// to 16 bytes; buffers are multiples of 64 KiB, and a piece flagged for a
 /// byte just outside the range costs a fetch that finds nothing.
 ///
-/// A piece's 64 threads walk it side by side, each every 64th 16 bytes, and
-/// one of them hashes their 64 hashes: 64 steps after one another. One thread
-/// walked the piece before, 4,096 steps; the passes took 24.8 ms of a frame's
-/// 82 on the card (capture replay1, 405 of them), most of it waiting for
-/// those steps.
+/// A piece's 64 threads walk it side by side, each every 64th 16 bytes.
+/// Eight threads fold interleaved hashes in parallel, then one folds the
+/// eight summaries. The interleaving lets those threads read adjacent
+/// shared-memory words. The CPU check in the torn module uses the same order.
 pub(crate) const CARD_COMPARE: &str = r#"
 #define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), UAV(u0), UAV(u1)"
 cbuffer Span : register(b0) {
@@ -2424,6 +2427,7 @@ ByteAddressBuffer now : register(t0);
 RWByteAddressBuffer hashes : register(u0);
 RWByteAddressBuffer differs : register(u1);
 groupshared uint4 parts[64];
+groupshared uint4 summaries[8];
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
@@ -2470,11 +2474,21 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
     }
     parts[thread] = h;
     GroupMemoryBarrierWithGroupSync();
+    if (thread < 8u) {
+        uint4 summary = parts[thread];
+        [unroll]
+        for (uint i = 1u; i < 8u; ++i) {
+            summary = (summary ^ parts[thread + i * 8u]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+            summary = summary.yzwx ^ (summary >> 15);
+        }
+        summaries[thread] = summary;
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (thread != 0u) return;
-    h = parts[0];
-    [loop]
-    for (uint i = 1u; i < 64u; ++i) {
-        h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+    h = summaries[0];
+    [unroll]
+    for (uint i = 1u; i < 8u; ++i) {
+        h = (h ^ summaries[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
         h = h.yzwx ^ (h >> 15);
     }
     if (compare != 0u) {
@@ -9878,6 +9892,9 @@ impl Meter {
         late_line(frames);
         crate::queue::behind_line(frames);
         crate::streamline::line(frames);
+        if crate::pipeline::audit::on() && let Some(host) = host() {
+            host.log_video_memory("during pipeline audit");
+        }
         card_clock_line(frames, ms);
         two_queues::line(frames);
         #[cfg(feature = "diagnostics")]

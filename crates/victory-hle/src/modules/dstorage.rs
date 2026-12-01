@@ -1571,17 +1571,17 @@ thread_local! {
     static SPARE: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `len` zeroed bytes, in a buffer this worker used before when it has one: a new
+/// `len` initialized bytes, in a buffer this worker used before when it has one: a new
 /// allocation of a large one is a fresh mapping each time, every 4 KiB page of it a
 /// fault, under the address-space lock the title's own mapping calls wait for, in a
-/// scene's first seconds when the requests come by the thousand.
+/// scene's first seconds when the requests come by the thousand. Both callers fill
+/// the bytes they use before reading them, so reused bytes need not be zeroed again.
 fn scratch(len: usize) -> Vec<u8> {
     let reused = SPARE.with_borrow_mut(|spare| {
         let at = spare.iter().position(|b| b.capacity() >= len)?;
         Some(spare.swap_remove(at))
     });
     let mut bytes = reused.unwrap_or_default();
-    bytes.clear();
     bytes.resize(len, 0);
     bytes
 }

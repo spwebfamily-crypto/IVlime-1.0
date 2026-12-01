@@ -1,11 +1,11 @@
-//! A 2560x1440 SDR display for the supported Series X retail image (the game,
+//! Smaller SDR outputs for the supported Series X retail image (the game,
 //! 1.0.2.1): the title presents at 3840x2160 on Series X, its scene drawn at
 //! 2560x1440 and scaled up by its own temporal pass. With 1440p asked for
 //! (`VICTORY_NATIVE_1440P=1`, or `VICTORY_RENDER_1080P=1` for a 1920x1080
 //! scene scaled to 1440p), the image's SDR display mode, the scanout
 //! reservation, the temporal scene scale and the Settings viewport load are
-//! patched before it is mapped: the title then makes a 1440p output, and no
-//! 4K pass runs.
+//! patched before it is mapped. The launcher also uses the same fields for
+//! 1280x720 and 1600x900 outputs.
 //!
 //! Ported from DexNom's fork (DexNom/VIctory, `apps/victory/src/native_1440p.rs`,
 //! GPL-3.0-or-later), its native 1440p part only. Every field is checked
@@ -28,36 +28,57 @@ pub(super) const WIDTH: u32 = 2560;
 pub(super) const HEIGHT: u32 = 1440;
 const SDR_MODE: u32 = 0x0615_c100;
 const STOCK_SDR_MODE: &str = "abfb5438d8153b6a0b8d08f33f4f0066e5383925b55aacc5f669131f3f51d4cf";
+const SDR_FALLBACK_MODES: [(u32, u32, u32); 4] = [
+    (0x0615_c0c0, 1280, 720),
+    (0x0615_c0d0, 1664, 936),
+    (0x0615_c0e0, 1920, 1080),
+    (0x0615_c0f0, WIDTH, HEIGHT),
+];
 const SCANOUT_RESERVATION: u32 = 0x0247_ad4a;
 const TEMPORAL_SCALE: u32 = 0x028f_1e7e;
 const UI_VIEWPORT_LOAD: u32 = 0x0580_48d4;
 
-/// Patches `image` for a 2560x1440 output; the scene is drawn at 2560x1440,
-/// or at 1920x1080 with `render_1080p`. Returns the scene's size.
-pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(u32, u32)> {
+/// Patches the output mode and its scanout allocation. The scene uses the
+/// output size unless the caller selects a smaller scene explicitly.
+pub(super) fn prepare(image: &mut PreparedImage, output: (u32, u32), scene: (u32, u32)) -> Result<()> {
     ensure!(
         image.original_hash.to_hex().as_str() == RETAIL_BUILD,
-        "1440p output is only known for the retail build {RETAIL_BUILD}"
+        "custom SDR output is only known for the retail build {RETAIL_BUILD}"
     );
 
+    let (width, height) = output;
     let mode = field::<16>(image, SDR_MODE)?;
     ensure!(same(&mode[..], STOCK_SDR_MODE), "unexpected Series X SDR mode");
-    mode[..4].copy_from_slice(&WIDTH.to_le_bytes());
-    mode[4..8].copy_from_slice(&HEIGHT.to_le_bytes());
+    mode[..4].copy_from_slice(&width.to_le_bytes());
+    mode[4..8].copy_from_slice(&height.to_le_bytes());
+
+    // The title tries alternate display entries before using its Series X
+    // SDR mode. Match their dimensions while retaining their format and rate.
+    if height < 1080 {
+        for (rva, stock_width, stock_height) in SDR_FALLBACK_MODES {
+            let fallback = field::<16>(image, rva)?;
+            ensure!(
+                fallback[..4] == stock_width.to_le_bytes() && fallback[4..8] == stock_height.to_le_bytes(),
+                "unexpected Series X fallback SDR mode"
+            );
+            fallback[..4].copy_from_slice(&width.to_le_bytes());
+            fallback[4..8].copy_from_slice(&height.to_le_bytes());
+        }
+    }
 
     // Two 64 KiB-aligned, tiled RGBA8 scanout buffers. The reservation is
     // rounded to 2 MiB, matching the title's allocation check.
     let texture = Texture::new(&TextureDesc {
         dimension: Dimension::Tex2d,
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         depth_or_array: 1,
         mips: 1,
         format: 28,
         samples: 1,
         swizzle: Swizzle::SW_64KB_D_X,
     })
-    .map_err(|error| anyhow::anyhow!("1440p scanout layout: {error:?}"))?;
+    .map_err(|error| anyhow::anyhow!("{width}x{height} scanout layout: {error:?}"))?;
     let pool_size =
         u32::try_from((texture.size.next_multiple_of(64 * 1024) * 2).next_multiple_of(2 << 20))?;
     let reservation = field::<5>(image, SCANOUT_RESERVATION)?;
@@ -66,8 +87,7 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
 
     let scale = field::<4>(image, TEMPORAL_SCALE)?;
     ensure!(*scale == (2.0f32 / 3.0).to_le_bytes(), "unexpected Series X temporal scene scale");
-    let (render_width, render_height) = if render_1080p { (1920, 1080) } else { (WIDTH, HEIGHT) };
-    *scale = (render_width as f32 / WIDTH as f32).to_le_bytes();
+    *scale = (scene.0 as f32 / width as f32).to_le_bytes();
 
     // Settings lays out its preview panels with a viewport setter of its
     // own that loads the legacy UI size (3840x2160) even when a 1440p UI
@@ -79,7 +99,7 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
     );
     let displacement = (SDR_MODE as i32) - (UI_VIEWPORT_LOAD as i32 + 8);
     viewport[4..].copy_from_slice(&displacement.to_le_bytes());
-    Ok((render_width, render_height))
+    Ok(())
 }
 
 /// The title's renderer selection: `mov eax, 6; cmovne eax, ecx` (the
@@ -160,27 +180,41 @@ mod tests {
     use super::*;
 
     /// With the retail executable named by `VICTORY_DISPLAY_PROFILE_TEST_IMAGE`
-    /// (not part of the repository): the four fields hold what a 1440p
-    /// output needs, for both scene sizes; without it, nothing is checked.
+    /// (not part of the repository): check the four fields for each output.
     #[test]
-    fn patches_the_retail_image_for_1440p() {
+    fn patches_the_retail_image_for_smaller_outputs() {
         let Some(path) = std::env::var_os("VICTORY_DISPLAY_PROFILE_TEST_IMAGE") else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
-        for (render_1080p, scene) in [(false, (2560, 1440)), (true, (1920, 1080))] {
+        for (output, scene) in [
+            ((1280u32, 720u32), (1280, 720)),
+            ((1600, 900), (1600, 900)),
+            ((WIDTH, HEIGHT), (WIDTH, HEIGHT)),
+            ((WIDTH, HEIGHT), (1920, 1080)),
+        ] {
             let mut image = victory_loader::prepare(&bytes).unwrap();
-            assert_eq!(prepare(&mut image, render_1080p).unwrap(), scene);
+            prepare(&mut image, output, scene).unwrap();
             let mode = *field::<16>(&mut image, SDR_MODE).unwrap();
-            assert_eq!(mode[..4], WIDTH.to_le_bytes());
-            assert_eq!(mode[4..8], HEIGHT.to_le_bytes());
+            assert_eq!(mode[..4], output.0.to_le_bytes());
+            assert_eq!(mode[4..8], output.1.to_le_bytes());
+            for (rva, stock_width, stock_height) in SDR_FALLBACK_MODES {
+                let fallback = *field::<16>(&mut image, rva).unwrap();
+                let expected = if output.1 < 1080 { output } else { (stock_width, stock_height) };
+                assert_eq!(fallback[..4], expected.0.to_le_bytes());
+                assert_eq!(fallback[4..8], expected.1.to_le_bytes());
+            }
             let scale = f32::from_le_bytes(*field::<4>(&mut image, TEMPORAL_SCALE).unwrap());
-            assert_eq!((WIDTH as f32 * scale) as u32, scene.0);
+            assert_eq!((output.0 as f32 * scale) as u32, scene.0);
+            assert_eq!((output.1 as f32 * scale) as u32, scene.1);
+            let pool = *field::<5>(&mut image, SCANOUT_RESERVATION).unwrap();
+            let pool_size = u32::from_le_bytes(pool[1..].try_into().unwrap());
+            assert_eq!(pool_size, match output.1 { 720 => 8 << 20, 900 => 14 << 20, _ => 30 << 20 });
             let load = *field::<8>(&mut image, UI_VIEWPORT_LOAD).unwrap();
             let disp = i32::from_le_bytes(load[4..].try_into().unwrap());
             assert_eq!(UI_VIEWPORT_LOAD.wrapping_add(8).wrapping_add_signed(disp), SDR_MODE);
             // Patched once, the image is no longer the stock one: refused.
-            assert!(prepare(&mut image, render_1080p).is_err());
+            assert!(prepare(&mut image, output, scene).is_err());
         }
     }
 
@@ -198,7 +232,7 @@ mod tests {
             for mode in [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance] {
                 let mut image = victory_loader::prepare(&bytes).unwrap();
                 if native {
-                    prepare(&mut image, false).unwrap();
+                    prepare(&mut image, (WIDTH, HEIGHT), (WIDTH, HEIGHT)).unwrap();
                 }
                 prepare_upscaler(&mut image, mode).unwrap();
                 assert_eq!(*field::<8>(&mut image, RENDERER_SELECTION).unwrap(), [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);

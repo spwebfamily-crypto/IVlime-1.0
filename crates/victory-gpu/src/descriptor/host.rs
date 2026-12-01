@@ -2613,8 +2613,6 @@ impl HostHeap {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
             }
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
             #[cfg(feature = "diagnostics")]
             {
                 use crate::copystat::{C, add};
@@ -2629,6 +2627,22 @@ impl HostHeap {
         self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
         *next = ((first + n) % end) as u32;
         Some(self.count + first as u32)
+    }
+
+    /// Reclaim tables whose submission fences completed, then try the draw's
+    /// allocation once more. Log a refusal only if the retry also failed.
+    pub(crate) fn dynamic_for_draw(&self, n: u32) -> Option<u32> {
+        self.dynamic(n).or_else(|| {
+            crate::host::settle_for_fence();
+            self.dynamic(n).or_else(|| {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    let free = self.free.load(Ordering::Relaxed);
+                    tracing::warn!(n, free, capacity = self.dynamic, "no free dynamic descriptor slots after fence: a table is not made");
+                });
+                None
+            })
+        })
     }
 
     /// The title slots this heap has host slots for; fewer than the title's

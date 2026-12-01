@@ -268,7 +268,6 @@ pub fn use_console_timers() {
         );
         timeBeginPeriod(1);
     }
-    ahead_of_other_programs();
 }
 
 /// The title's streaming thread runs below normal priority (on the console
@@ -276,17 +275,31 @@ pub fn use_console_timers() {
 /// program that keeps the processors busy at normal priority (a build, a
 /// virus scan) starved it, loading took 40 to 60 s instead of 28 to 33, and
 /// the opening ran without the models that were to be there (runs cpu-1,
-/// play-1125-0203). The process runs above normal, as long as it runs.
-/// `VICTORY_PROCESS_PRIORITY=normal`: as it was started.
+/// play-1125-0203). The launcher can request High for the game process.
 #[cfg(windows)]
-fn ahead_of_other_programs() {
-    use windows_sys::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
-    if std::env::var_os("VICTORY_PROCESS_PRIORITY").is_some_and(|v| v == "normal" || v == "0") {
-        return;
+pub fn set_process_priority() {
+    use windows_sys::Win32::System::Threading::{
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        SetPriorityClass,
+    };
+    let requested = match std::env::var("VICTORY_PROCESS_PRIORITY").as_deref() {
+        Ok("high") => HIGH_PRIORITY_CLASS,
+        Ok("normal" | "0") => NORMAL_PRIORITY_CLASS,
+        _ => ABOVE_NORMAL_PRIORITY_CLASS,
+    };
+    // SAFETY: the pseudo-handle belongs to this process.
+    let actual = unsafe {
+        let process = GetCurrentProcess();
+        if GetPriorityClass(process) != requested {
+            SetPriorityClass(process, requested);
+        }
+        GetPriorityClass(process)
+    };
+    if actual == requested {
+        tracing::info!(priority = actual, "game process priority set (32 Normal, 128 High, 32768 AboveNormal)");
+    } else {
+        tracing::warn!(requested, actual, "Windows did not apply the requested game process priority");
     }
-    // SAFETY: a plain process setting.
-    let set = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
-    tracing::info!(set, "the process runs above normal priority (VICTORY_PROCESS_PRIORITY=normal: not)");
 }
 
 #[cfg(test)]

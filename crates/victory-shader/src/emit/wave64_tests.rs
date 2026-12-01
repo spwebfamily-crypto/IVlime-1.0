@@ -146,6 +146,18 @@ fn lowered_counted(
 }
 
 #[test]
+fn a_full_lds_group_cannot_allocate_wave_exchange_past_the_host_limit() {
+    let mut native = program(0xBF88_0000);
+    let StageIo::Cs(ref mut cs) = native.io else { unreachable!() };
+    cs.rsrc2 |= 64 << 15;
+    assert_eq!(cs.lds_bytes(), 32 * 1024);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let result = lowered(&native, &p, &HashSet::new());
+    assert!(matches!(result, Err(ShaderError::Unsupported { what, .. })
+        if what == "LDS for the program and wave synchronization exceeds the host's 32 KiB"));
+}
+
+#[test]
 fn a_sum_of_halves_over_the_wave_is_the_consoles_tree_bit_for_bit() {
     // thread t holds the 16-bit float with bits 0x3C00 + 37 t (1.0 and up, with odd
     // mantissas, so that additions round); all of them store the wave's sum
