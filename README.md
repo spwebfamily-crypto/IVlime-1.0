@@ -1,8 +1,16 @@
-# IVlime 1.0
+<div align="center">
 
-Camada de compatibilidade experimental para Windows · Experimental compatibility layer for Windows
+![IVlime 1.0 — experimental graphics research](docs/ivlime-banner.gif)
 
-[Português](#português) · [English](#english) · [Validação / Validation](docs/rtx4060-validation.md)
+### Compatibilidade Xbox Series no Windows · Experimental Windows compatibility
+
+**Windows x64** &nbsp; • &nbsp; **DirectX 12 / Vulkan** &nbsp; • &nbsp; **Pesquisa de shaders** &nbsp; • &nbsp; **RTX 4060**
+
+[🇧🇷 Português](#português) &nbsp; | &nbsp; [🇺🇸 English](#english) &nbsp; | &nbsp; [📊 Medições / Measurements](#medições-e-limitações) &nbsp; | &nbsp; [📖 Validação / Validation](docs/rtx4060-validation.md) &nbsp; | &nbsp; [🤝 Créditos / Credits](#créditos--credits)
+
+</div>
+
+Na RTX 4060 desktop, o launcher oferece perfis DirectX 12 em **1080p Equilibrado**, **1080p Desempenho** e **1440p experimental**, com DLSS, geração de quadros 2× e prioridade Alta. Os perfis ainda estão em validação. Consulte o [roteiro e as medições](docs/rtx4060-validation.md).
 
 ![Execução do jogo pelo IVlime em uma cena de estacionamento](docs/gameplay-1080p.png)
 
@@ -14,6 +22,30 @@ O IVlime é um projeto experimental baseado em [VIctory](https://github.com/Marv
 
 > **Estado do projeto:** compatibilidade, imagem e desempenho ainda estão em desenvolvimento. A meta de 30 FPS renderizados e a cobertura de 90% dos pipelines observados em cada API não foram comprovadas no roteiro completo da RTX 4060. Quadros gerados não substituem quadros renderizados na medição.
 
+### 🔎 Visão rápida
+
+| Recurso | Situação |
+| :--- | :--- |
+| 🎮 Launcher | Configuração e inicialização do jogo pelo IVlime |
+| 🖥️ APIs gráficas | DirectX 12; Vulkan com bibliotecas separadas |
+| ✨ DLSS e Frame Generation | Opções disponíveis; dependem de GPU, driver e componentes compatíveis |
+| 🧩 Shaders e pipelines | Tradução, preparação e auditoria em desenvolvimento |
+| 📊 Jogabilidade | Os critérios completos de desempenho e estabilidade ainda não foram atingidos |
+
+### 🧭 Como funciona
+
+```mermaid
+flowchart LR
+    A["Sua cópia do jogo"] --> B["Launcher IVlime"]
+    B --> C["Preparação de shaders e pipelines"]
+    C --> D["Runtime victory.exe"]
+    D --> E["DirectX 12 ou Vulkan"]
+    E --> F["Imagem na tela"]
+    D -.-> G["Logs e auditoria"]
+```
+
+O launcher prepara o que conhece das execuções anteriores. Uma cena nova ainda pode exigir tradução e compilação durante o jogo.
+
 ### O que a main oferece
 
 - Launcher Windows para escolher a pasta do jogo, as opções gráficas e iniciar o runtime.
@@ -22,7 +54,7 @@ O IVlime é um projeto experimental baseado em [VIctory](https://github.com/Marv
 - Tradução de shaders e preparação antecipada dos pipelines registrados em execuções anteriores. Cenas novas podem descobrir pipelines adicionais e causar travadas; não há garantia de que todos os shaders tenham sido compilados.
 - Auditoria opcional para estudar pipelines executados e tempos de quadros. Consulte o [roteiro de validação](docs/rtx4060-validation.md).
 
-O launcher oferece perfis experimentais DirectX 12 para RTX 4060 em 1080p Equilibrado, 1080p Desempenho e 1440p, com solicitação de DLSS, geração de quadros 2× e prioridade Alta. Os perfis ainda precisam passar pelo roteiro completo de validação. As alterações da branch [`rtx4060-pipelines`](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) foram integradas à `main`.
+As alterações da branch [`rtx4060-pipelines`](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) foram integradas à `main`. Seus perfis continuam experimentais e precisam de validação completa.
 
 ### Requisitos e preparação
 
@@ -44,9 +76,40 @@ Para Vulkan, instale as DLLs x64 de vkd3d-proton e DXVK conforme o [guia de vali
 
 Em uma passagem de referência de 63 segundos no estacionamento, com RTX 4060 de 8 GB, i5-14400F, 32 GB de RAM, saída 1080p e DLSS Equilibrado, uma build de referência experimental registrou **10,56 FPS renderizados** e **p95 de 189,7 ms**. É uma única passagem, não um resultado da `main` limpa nem um comparativo repetido; a meta de jogabilidade não foi atingida. O desempenho muda conforme cena, configuração e versão.
 
+| 🔬 Referência | 🎞️ FPS renderizados | ⏱️ p95 do quadro | 💾 Pico de VRAM da placa |
+| :--- | ---: | ---: | ---: |
+| 1080p · DLSS Equilibrado · 63,2 s | **10,56** | **189,7 ms** | **7.884 MiB** |
+
+#### Gráficos da medição / Measurement charts
+
+Os gráficos comparam a única passagem da build de referência `8fb3545` com os critérios de aceite do roteiro. A meta é uma referência, não outro resultado medido. FPS maiores são melhores; no p95, valores menores são melhores. O p95 indica que 95% dos tempos de quadro registrados ficaram em até esse valor.
+
+The charts compare the single `8fb3545` baseline pass with the route's acceptance thresholds. The target is a reference, not another measured result. Higher FPS is better; lower p95 is better. The p95 means 95% of recorded frame times were at or below that value.
+
+```mermaid
+xychart-beta
+    title "Rendered FPS / FPS renderizados"
+    x-axis ["Measured / Medido", "Target / Meta"]
+    y-axis "FPS" 0 --> 35
+    bar [10.56, 29.5]
+```
+
+```mermaid
+xychart-beta
+    title "Frame time p95 / Tempo de quadro p95"
+    x-axis ["Measured / Medido", "Limit / Limite"]
+    y-axis "ms" 0 --> 200
+    bar [189.7, 40]
+```
+
+<details>
+<summary>🌑 Ver uma limitação visual registrada / View a recorded visual limitation</summary>
+
 ![Cena 3D escura capturada em execução experimental](docs/dark-scene.png)
 
-*Cena 3D escura observada na execução de referência: um exemplo das limitações visuais ainda investigadas.*
+*Cena 3D escura observada na execução de referência: um exemplo das limitações visuais ainda investigadas. / A dark 3D scene from the baseline run, showing a visual issue still under investigation.*
+
+</details>
 
 Para uma avaliação reproduzível, use o mesmo save e roteiro, registre as versões de código e driver, separe preparação a frio de gameplay com cache aquecido e meça FPS renderizado, frametime, VRAM e estabilidade. O [roteiro de validação](docs/rtx4060-validation.md) descreve trechos, cobertura e procedimentos. As capturas acima são exemplos reais, não uma comparação de antes e depois.
 
@@ -68,7 +131,7 @@ IVlime is an experimental Windows compatibility project based on [VIctory](https
 - Shader translation and advance preparation of pipelines recorded in earlier runs. New scenes can reveal additional pipelines and cause stutters; compilation of every shader is not guaranteed.
 - Optional auditing of executed pipelines and frame times. See the [validation procedure](docs/rtx4060-validation.md).
 
-The launcher offers experimental RTX 4060 DirectX 12 profiles for 1080p Balanced, 1080p Performance, and 1440p, requesting DLSS, 2× frame generation, and High process priority. These profiles still require the complete validation route. Changes from the [`rtx4060-pipelines` branch](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) have been merged into `main`.
+Changes from the [`rtx4060-pipelines` branch](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) have been merged into `main`. Its profiles remain experimental and require full validation.
 
 ### Requirements and setup
 
@@ -100,6 +163,7 @@ Do not commit playable game files, executables, extracted shaders, caches, or sa
 
 ## Créditos / Credits
 
+- [@spwebfamily-crypto](https://github.com/spwebfamily-crypto) — trabalho no projeto e validação / project work and validation.
 - [FoxHound v0.8](https://github.com/readmet3xt-lab/foxhound/tree/4349ab56ef2dc87a183fb4826a6e9b1c3571df2b) — launcher and runtime base.
 - [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA/tree/829188e969ffd2907e5867c5d9aca29bd91cb1b6) — NVIDIA translation and descriptor work.
 - [VIctory](https://github.com/Marvisak/VIctory) — upstream compatibility project.

@@ -39,6 +39,9 @@ The repository owner also authorized exactly two gameplay documentation images:
 listed in `xtask/src/policy.rs`; no general screenshot exception is implied.
 The captures depict the game and are not covered by the project license.
 
+`docs/ivlime-banner.gif` is an original animated documentation banner and is
+also listed individually in the policy checker. It contains no game assets.
+
 ## Where data lives
 
 Outside the repository, configured in `victory.toml`: `game_dir` (the

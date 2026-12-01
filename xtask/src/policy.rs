@@ -30,6 +30,7 @@ const ALLOWED_NAMES: &[&str] = &[
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
+    ("docs/ivlime-banner.gif", "project-created animated documentation banner"),
     ("docs/gameplay-1080p.png", "owner-authorized documentation capture"),
     ("docs/dark-scene.png", "owner-authorized documentation capture"),
     (
