@@ -901,65 +901,78 @@ void main() {
         const PIECES: u32 = 3;
         let size = PIECE * PIECES as usize;
         let (_now, now_ptr, now_gpu) = warp.shared_buffer(size as u64);
-        let (_hashes, _, hashes_gpu) = warp.shared_buffer(16 * u64::from(PIECES));
+        let (_hashes, _, hashes_gpu) = warp.shared_buffer(16 * u64::from(PIECES + 1));
         let (_differs, differs_ptr, differs_gpu) = warp.shared_buffer(64);
         let content: Vec<u8> = (0..size).map(|i| (i * 31 + i / 251) as u8).collect();
         // SAFETY: the mapping holds `size` bytes.
         unsafe { std::ptr::copy_nonoverlapping(content.as_ptr(), now_ptr, size) };
-        // One pass over the three pieces; what it left in `differs` (7s
+        // One pass over the pieces; what it left in `differs` (7s
         // where it stored nothing).
-        let run = |warp: &mut WarpHarness, mode: u32| -> [u32; 3] {
+        let run = |warp: &mut WarpHarness, mode: u32, skew: usize| -> Vec<u32> {
+            let pieces = (size + skew).div_ceil(PIECE);
             // SAFETY: our open list, live buffers, the compare's own root
             // signature; the mappings hold what is read and written.
             unsafe {
-                for piece in 0..PIECES as usize {
+                for piece in 0..pieces {
                     differs_ptr.cast::<u32>().add(piece).write_volatile(7);
                 }
                 warp.list.SetComputeRootSignature(&compare.root);
                 warp.list.SetPipelineState(&compare.pso);
-                let constants = [0u32, 0, size as u32, PIECES, 0, mode];
+                let constants = [0u32, skew as u32, size as u32, pieces as u32, 0, mode];
                 warp.list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
                 warp.list.SetComputeRootShaderResourceView(1, now_gpu);
                 warp.list.SetComputeRootUnorderedAccessView(2, hashes_gpu);
                 warp.list.SetComputeRootUnorderedAccessView(3, differs_gpu);
-                warp.list.Dispatch(PIECES, 1, 1);
+                warp.list.Dispatch(pieces as u32, 1, 1);
             }
             warp.submit_and_wait();
-            // SAFETY: as above.
-            let found = [0, 1, 2].map(|piece| unsafe { differs_ptr.cast::<u32>().add(piece).read_volatile() });
+            let found: Vec<u32> = (0..pieces)
+                // SAFETY: the mapping holds one dword per dispatched piece.
+                .map(|piece| unsafe { differs_ptr.cast::<u32>().add(piece).read_volatile() })
+                .collect();
             if mode == 0 {
                 return found;
             }
             // Above the flag, the hash: as `host::torn` makes it of the bytes.
             for (piece, d) in found.iter().enumerate() {
+                let lo = (piece * PIECE).saturating_sub(skew);
+                let hi = ((piece + 1) * PIECE - skew).min(size);
                 // SAFETY: inside the mapping, which the card has read.
-                let bytes = unsafe { std::slice::from_raw_parts(now_ptr.add(piece * PIECE).cast_const(), PIECE) };
-                assert_eq!(d >> 1, crate::host::piece_hash(bytes), "piece {piece}");
+                let bytes = unsafe { std::slice::from_raw_parts(now_ptr.add(lo).cast_const(), hi - lo) };
+                assert_eq!(d >> 1, crate::host::piece_hash(bytes), "piece {piece}, skew {skew}");
             }
-            found.map(|d| d & 1)
+            found.into_iter().map(|d| d & 1).collect()
         };
         let at = PIECE + 1234;
         // SAFETY (each): inside the mapping.
         let set = |value: u8| unsafe { now_ptr.add(at).write_volatile(value) };
         // 0: the hashes are stored, nothing is flagged.
-        assert_eq!(run(&mut warp, 0), [7, 7, 7]);
-        assert_eq!(run(&mut warp, 1), [0, 0, 0]);
+        assert_eq!(run(&mut warp, 0, 0), [7, 7, 7]);
+        assert_eq!(run(&mut warp, 1, 0), [0, 0, 0]);
         // A change in the second piece: flagged, and with 1 flagged again
         // (the hash stays the old one).
         set(content[at] ^ 0x40);
-        assert_eq!(run(&mut warp, 1), [0, 1, 0]);
-        assert_eq!(run(&mut warp, 1), [0, 1, 0]);
+        assert_eq!(run(&mut warp, 1, 0), [0, 1, 0]);
+        assert_eq!(run(&mut warp, 1, 0), [0, 1, 0]);
         // Changed back: with 1 the piece looks untouched.
         set(content[at]);
-        assert_eq!(run(&mut warp, 1), [0, 0, 0]);
+        assert_eq!(run(&mut warp, 1, 0), [0, 0, 0]);
         // With 2 the change is flagged once, and the hash is the new one.
         set(content[at] ^ 0x40);
-        assert_eq!(run(&mut warp, 2), [0, 1, 0]);
-        assert_eq!(run(&mut warp, 2), [0, 0, 0]);
+        assert_eq!(run(&mut warp, 2, 0), [0, 1, 0]);
+        assert_eq!(run(&mut warp, 2, 0), [0, 0, 0]);
         // Changed back: flagged, where 1 saw nothing.
         set(content[at]);
-        assert_eq!(run(&mut warp, 2), [0, 1, 0]);
-        assert_eq!(run(&mut warp, 2), [0, 0, 0]);
+        assert_eq!(run(&mut warp, 2, 0), [0, 1, 0]);
+        assert_eq!(run(&mut warp, 2, 0), [0, 0, 0]);
+
+        // An unaligned copy's first and last pieces cover only part of 64 KiB.
+        let skew = 4096;
+        assert_eq!(run(&mut warp, 0, skew), [7, 7, 7, 7]);
+        assert_eq!(run(&mut warp, 1, skew), [0, 0, 0, 0]);
+        set(content[at] ^ 0x40);
+        assert_eq!(run(&mut warp, 2, skew), [0, 1, 0, 0]);
+        assert_eq!(run(&mut warp, 2, skew), [0, 0, 0, 0]);
     }
 
     /// What the passes over copies in the card's memory cost on the card
