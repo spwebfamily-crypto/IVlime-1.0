@@ -1894,6 +1894,13 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// `VICTORY_ROOM_REAL` says there is no room ([`room`]).
 #[cfg(windows)]
 const REAL_MARGIN: u64 = 256 << 20;
+/// Keep the same margin when scheduling speculative texture uploads against
+/// the current local budget. Required draws have their own upload path.
+#[cfg(windows)]
+pub(crate) fn texture_prefetch_headroom(budget: u64, used: u64) -> u64 {
+    budget.saturating_sub(used).saturating_sub(REAL_MARGIN)
+}
+
 /// Since the start: askings of [`room`] that found room by the free space in
 /// texture blocks alone, with the card's memory in use at its budget.
 #[cfg(windows)]

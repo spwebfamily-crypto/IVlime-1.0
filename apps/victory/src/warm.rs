@@ -1,7 +1,7 @@
 //! `victory warm`: host pipelines made ahead of a run (`known_pipelines`), in
 //! processes of their own: a compiler that crashes or hangs costs one pipeline.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,7 +26,13 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(
+    jobs: Option<usize>,
+    limit: Option<usize>,
+    again: bool,
+    used: bool,
+    these: Option<String>,
+) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
@@ -34,27 +40,30 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     let fingerprint = known::fingerprint();
-    let done_file = dir.join("warm-done.txt");
-    let bad_file = dir.join("warm-bad.txt");
-    let keys = known::keys(&dir);
-    let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
-    let mut done: HashSet<&str> = HashSet::new();
-    for line in listed.lines() {
-        if let Some((of, key)) = line.split_once(' ')
-            && of == fingerprint
-        {
-            done.insert(key);
-        }
-    }
-    let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
-    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    std::fs::create_dir_all(&dir)?;
+    let results_file = dir.join("warm-results.txt");
+    let (keys, offsets): (Vec<_>, Vec<_>) = known::warm_index(&dir).into_iter().unzip();
+    let listed = match std::fs::read_to_string(&results_file) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).context("read warm results"),
+    };
+    let previous = read_results(&listed, &fingerprint);
+    let completed = keys
+        .iter()
+        .filter(|key| previous.get(key.as_str()) == Some(&"created"))
+        .count();
+    let recorded = keys
+        .iter()
+        .filter(|key| previous.contains_key(key.as_str()))
+        .count();
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     // Those earlier runs drew with first, the others in no order (by key).
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            (again || !done.contains(key)) && !bad.contains(key) && (!used || early.contains(key))
+            (again || !previous.contains_key(key)) && (!used || early.contains(key))
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -62,100 +71,167 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
     println!(
-        "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
+        "{} pipelines known, {completed} compiled before ({fingerprint}), {} previous failures or exclusions; {} to make, {jobs} processes",
         keys.len(),
-        done.len(),
-        bad.len(),
+        recorded - completed,
         all.len()
     );
     let chunks: Vec<&[usize]> = all.chunks(AT_ONCE).collect();
     let next = AtomicUsize::new(0);
-    let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
-    let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
-    // (Read back by the runs: these are made beside the others, not before.)
-    let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
-    let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
-    std::thread::scope(|s| {
-        for _ in 0..jobs.min(chunks.len()) {
-            s.spawn(|| {
-                while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut rest = chunk;
-                    while !rest.is_empty() {
-                        let (made, ended) = child(rest, |n, ms, there| {
-                            if ms >= SLOW_MS {
-                                let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
+    let mut latest = previous;
+    let reports = Mutex::new(Vec::new());
+    let open = |path| -> std::io::Result<_> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    };
+    let output = Mutex::new((open(&results_file)?, open(&dir.join("slow-pipelines.txt"))?));
+    std::thread::scope(|s| -> Result<()> {
+        let workers: Vec<_> = (0..jobs.min(chunks.len()))
+            .map(|_| {
+                s.spawn(|| -> Result<()> {
+                    while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut rest = chunk;
+                        while !rest.is_empty() {
+                            let (mut batch, ended) = child(rest, &offsets)?;
+                            let reported = batch.len();
+                            rest = &rest[reported..];
+                            if let Some(reason) = ended {
+                                if let Some((&n, after)) = rest.split_first() {
+                                    batch.push((n, 0.0, reason));
+                                    rest = after;
+                                }
                             }
-                            let mut state = lock(&state);
-                            state.0.push(ms);
-                            state.1 += usize::from(!there);
-                            let count = state.0.len();
-                            if count % 1000 == 0 {
-                                println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
+                            let mut output = lock(&output);
+                            let mut journal = String::from("\n");
+                            for (n, ms, outcome) in &batch {
+                                use std::fmt::Write as _;
+                                writeln!(journal, "{fingerprint} {} {outcome}", keys[*n])?;
+                                if *ms >= SLOW_MS {
+                                    writeln!(output.1, "\n{} {ms:.0}", keys[*n])?;
+                                }
                             }
-                            drop(state);
-                            let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
-                        });
-                        rest = &rest[made.min(rest.len())..];
-                        match (ended, rest.split_first()) {
-                            (Some(why), Some((&n, after))) => {
-                                // The one it was at.
-                                println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
-                                lock(&state).2 += 1;
-                                rest = after;
+                            output.0.write_all(journal.as_bytes())?;
+                            let mut reports = lock(&reports);
+                            let before = reports.len();
+                            reports.extend(batch);
+                            if before / 1000 != reports.len() / 1000 {
+                                println!(
+                                    "{} of {}, {:.0} s",
+                                    reports.len(),
+                                    all.len(),
+                                    began.elapsed().as_secs_f64()
+                                );
                             }
-                            _ => break,
                         }
                     }
-                }
-            });
+                    Ok(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("pipeline worker panicked")?;
         }
-    });
-    let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+        Ok(())
+    })?;
+    let reports = reports.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut times = Vec::new();
+    let mut outcomes = BTreeMap::new();
+    let mut totals = BTreeMap::new();
+    for (n, ms, outcome) in &reports {
+        if *outcome == "created" {
+            times.push(*ms);
+        }
+        *outcomes.entry(*outcome).or_insert(0) += 1;
+        latest.insert(keys[*n].as_str(), *outcome);
+    }
+    for key in &keys {
+        *totals
+            .entry(latest.get(key.as_str()).copied().unwrap_or("pending"))
+            .or_insert(0) += 1;
+    }
     times.sort_by(f64::total_cmp);
-    let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
+    let at = |q| {
+        times
+            .get((times.len() as f64 * q) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
     println!(
-        "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
+        "{} compiled in {:.0} s ({} attempted); compile ms: median {:.1}, p90 {:.1}, p99 {:.1}",
         times.len(),
         began.elapsed().as_secs_f64(),
+        reports.len(),
         at(0.5),
         at(0.9),
         at(0.99),
-        times.last().copied().unwrap_or(0.0),
-        times.iter().sum::<f64>() / 1e3
     );
+    println!("pipeline results this run: {outcomes:?}");
+    println!("pipeline book outcomes: {totals:?}");
     Ok(())
+}
+
+fn read_results<'a>(listed: &'a str, fingerprint: &str) -> HashMap<&'a str, &'a str> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (version, key, outcome) = (fields.next()?, fields.next()?, fields.next()?);
+            (version == fingerprint
+                && (pipeline_outcome(outcome).is_some()
+                    || matches!(outcome, "timeout" | "worker-exited")))
+            .then_some((key, outcome))
+        })
+        .collect()
+}
+
+fn pipeline_outcome(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "created" => "created",
+        "excluded" => "excluded",
+        "translation-failed" => "translation-failed",
+        "host-refused" => "host-refused",
+        "missing-record" => "missing-record",
+        _ => return None,
+    })
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
-    let list: Vec<String> = these.iter().map(usize::to_string).collect();
-    let spawned = std::env::current_exe().and_then(|exe| {
-        use std::os::windows::process::CommandExt;
-        const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(IDLE_PRIORITY_CLASS)
-            .spawn()
-    });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+/// Run a batch in its own process. If it dies after naming a pipeline, skip
+/// just that pipeline and return the rest to the next worker process.
+fn child(
+    these: &[usize],
+    offsets: &[u64],
+) -> Result<(Vec<(usize, f64, &'static str)>, Option<&'static str>)> {
+    use std::os::windows::process::CommandExt;
+    const IDLE_PRIORITY_CLASS: u32 = 0x40;
+    let list: Vec<String> = these
+        .iter()
+        .map(|n| format!("{n}:{}", offsets[*n]))
+        .collect();
+    let mut process = Command::new(std::env::current_exe()?)
+        .args(["warm", "--these", &list.join(",")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(IDLE_PRIORITY_CLASS)
+        .spawn()
+        .context("start pipeline worker")?;
+    let out = process.stdout.take().context("pipeline worker stdout")?;
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
-    let mut made = 0;
+    let mut batch = Vec::with_capacity(these.len());
+    let mut active = None;
     std::thread::scope(|s| {
-        s.spawn(|| {
-            while !over.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(500));
-                if lock(&heard).elapsed() > LONGEST {
+        let watchdog = s.spawn(|| {
+            while !over.load(Ordering::Acquire) {
+                std::thread::park_timeout(Duration::from_millis(500));
+                if !over.load(Ordering::Acquire) && lock(&heard).elapsed() > LONGEST {
                     hung.store(true, Ordering::Relaxed);
                     let _ = lock(&process).kill();
                     return;
@@ -163,41 +239,66 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             }
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            *lock(&heard) = Instant::now();
-            let mut words = line.split(' ');
-            if words.next() == Some("made")
-                && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+            let mut fields = line.split_whitespace();
+            let kind = fields.next();
+            let Some(n) = fields.next().and_then(|field| field.parse::<usize>().ok()) else {
+                continue;
+            };
+            if these.get(batch.len()) != Some(&n) {
+                continue;
+            }
+            if kind == Some("at") {
+                active = Some(n);
+                *lock(&heard) = Instant::now();
+            } else if kind == Some("result")
+                && active == Some(n)
+                && let (Some(ms), Some(outcome)) = (
+                    fields.next().and_then(|field| field.parse::<f64>().ok()),
+                    fields.next().and_then(pipeline_outcome),
+                )
             {
-                made += 1;
-                each(n, ms, there == "1");
+                batch.push((n, ms, outcome));
+                active = None;
+                *lock(&heard) = Instant::now();
             }
         }
-        over.store(true, Ordering::Relaxed);
+        over.store(true, Ordering::Release);
+        watchdog.thread().unpark();
     });
-    let status = lock(&process).wait();
-    let well = status.as_ref().is_ok_and(|s| s.success());
-    if well {
-        return (these.len(), None);
+    let status = lock(&process).wait().context("wait for pipeline worker")?;
+    if batch.len() == these.len() {
+        return Ok((batch, None));
     }
-    let why = if hung.load(Ordering::Relaxed) {
-        format!("hung for {} s", LONGEST.as_secs())
+    anyhow::ensure!(
+        !status.success() && active.is_some(),
+        "pipeline worker ended without reporting a result: {status}"
+    );
+    let reason = if hung.load(Ordering::Relaxed) {
+        "timeout"
     } else {
-        status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
+        "worker-exited"
     };
-    (made, Some(why))
+    Ok((batch, Some(reason)))
 }
 
 /// What such a process does.
 fn make(dir: &Path, these: &str) -> Result<()> {
-    let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
+    let these = these
+        .split(',')
+        .map(|item| {
+            let (index, offset) = item
+                .split_once(':')
+                .context("--these needs an index and an offset")?;
+            Ok((index.parse()?, offset.parse()?))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
     known::make(dir, &these, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
-            Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
+            Some((ms, outcome)) => writeln!(out, "result {n} {ms:.2} {outcome}"),
         };
         if told.and_then(|()| out.flush()).is_err() {
             // Whoever asked is gone.
@@ -207,4 +308,23 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     // Without what a run's end does (nothing to save, the host's threads).
     let _ = out.flush();
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_current_terminal_results_are_resumed() {
+        let ledger = "old a created\nnew a translation-failed\nnew b created\nnew b timeout\nnew c\nnew d excluded";
+        let results = read_results(ledger, "new");
+        assert_eq!(
+            results,
+            HashMap::from([
+                ("a", "translation-failed"),
+                ("b", "timeout"),
+                ("d", "excluded")
+            ])
+        );
+    }
 }

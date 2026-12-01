@@ -22,7 +22,7 @@ O IVlime é um projeto experimental baseado em [VIctory](https://github.com/Marv
 - Tradução de shaders e preparação antecipada dos pipelines registrados em execuções anteriores. Cenas novas podem descobrir pipelines adicionais e causar travadas; não há garantia de que todos os shaders tenham sido compilados.
 - Auditoria opcional para estudar pipelines executados e tempos de quadros. Consulte o [roteiro de validação](docs/rtx4060-validation.md).
 
-A branch [`rtx4060-pipelines`](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) reúne trabalho experimental posterior. Suas alterações e medições não devem ser interpretadas como recursos já integrados à `main`.
+O launcher oferece perfis experimentais DirectX 12 para RTX 4060 em 1080p Equilibrado, 1080p Desempenho e 1440p, com solicitação de DLSS, geração de quadros 2× e prioridade Alta. Os perfis ainda precisam passar pelo roteiro completo de validação. As alterações da branch [`rtx4060-pipelines`](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) foram integradas à `main`.
 
 ### Requisitos e preparação
 
@@ -68,7 +68,7 @@ IVlime is an experimental Windows compatibility project based on [VIctory](https
 - Shader translation and advance preparation of pipelines recorded in earlier runs. New scenes can reveal additional pipelines and cause stutters; compilation of every shader is not guaranteed.
 - Optional auditing of executed pipelines and frame times. See the [validation procedure](docs/rtx4060-validation.md).
 
-The [`rtx4060-pipelines` branch](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) contains later experimental work. Its changes and results should not be read as features already merged into `main`.
+The launcher offers experimental RTX 4060 DirectX 12 profiles for 1080p Balanced, 1080p Performance, and 1440p, requesting DLSS, 2× frame generation, and High process priority. These profiles still require the complete validation route. Changes from the [`rtx4060-pipelines` branch](https://github.com/spwebfamily-crypto/IVlime-1.0/tree/rtx4060-pipelines) have been merged into `main`.
 
 ### Requirements and setup
 

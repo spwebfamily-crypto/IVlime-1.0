@@ -763,9 +763,13 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
                 };
                 // SAFETY: filled options.
                 let code = unsafe { reflex(&options) };
-                tracing::info!(code, result = abi::result_name(code), "Streamline: Reflex low latency on (needed by frame generation)");
+                if code == 0 {
+                    tracing::info!("Streamline: Reflex low latency on");
+                    queue = proxied_queue(sl, device);
+                } else {
+                    tracing::warn!(code, result = abi::result_name(code), "Streamline: Reflex initialization failed");
+                }
             }
-            queue = proxied_queue(sl, device);
         }
         FG_READY.store(have && queue.is_some(), Release);
         if !(have && queue.is_some()) {
@@ -2026,7 +2030,7 @@ pub(crate) fn line(frames: f64) {
     if plan.framegen {
         let (missed, all) = (TITLE_MARKERS_MISSED.swap(0, Relaxed), TITLE_MARKERS_ALL.swap(0, Relaxed));
         tracing::info!(
-            "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}, {} generated \
+            "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames presented through Streamline (status {:#x}, {} generated \
              a frame asked); latency markers set where the title does it: {} of {all} (VICTORY_FRAMEGEN_MARKERS={}){}",
             FG_STATUS.load(Relaxed),
             FG_FRAMES_ASKED.load(Relaxed),
