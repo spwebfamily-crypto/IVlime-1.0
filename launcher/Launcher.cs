@@ -472,8 +472,9 @@ namespace Foxhound
                     new[] { "d3d12", "vulkan" }, new[] { "DirectX 12", "Vulkan (experimental)" },
                     "Vulkan usa vkd3d-proton e DXVK da pasta vulkan-runtime. A mudança vale na próxima inicialização."),
                 new Opt("resolution", "Resolução", false, "1440",
-                    new[] { "1080", "1440", "4k" }, new[] { "1080p · Series S", "1440p · Series X", "4K · Series X" },
-                    "O perfil Series S consome menos VRAM. Os perfis Series X exigem mais memória."),
+                    new[] { "720", "900", "1080", "1440", "4k" },
+                    new[] { "720p · 1280 × 720", "900p · 1600 × 900", "1080p · Series S", "1440p · Series X", "4K · Series X" },
+                    "720p e 900p reduzem os buffers de imagem do perfil Series X. O modo 1080p usa o perfil Series S."),
                 new Opt("display", "Modo de janela", false, "fullscreen",
                     new[] { "fullscreen", "borderless", "windowed" },
                     new[] { "Tela cheia sem bordas", "Janela sem bordas", "Janela com barra de título e FPS" },
@@ -495,7 +496,7 @@ namespace Foxhound
                 new Opt("fsr", "FSR do jogo", false, "off",
                     new[] { "off", "quality", "balanced", "performance" },
                     new[] { "Desligado", "Qualidade · experimental", "Equilibrado · experimental", "Desempenho · experimental" },
-                    "Upscaling FidelityFX do próprio jogo, sem Streamline: para GPUs AMD, Intel ou NVIDIA sem DLSS (não testado no Vulkan). Fica inativo enquanto o DLSS estiver ligado."),
+                    "Upscaling FidelityFX do próprio jogo, sem Streamline. Indisponível em 720p e 900p ou enquanto o DLSS estiver ligado."),
                 new Opt("framegen", "Geração de quadros", false, "0",
                     card.Rtx50 ? new[] { "0", "1", "3", "4" } : new[] { "0", "1" },
                     card.Rtx50 ? new[] { "Desligada", "2×", "3× · experimental", "4× · experimental" }
@@ -570,11 +571,22 @@ namespace Foxhound
             "VICTORY_PIPELINE_AUDIT", "DXVK_LOG_PATH", "VKD3D_SHADER_CACHE_PATH",
             "VICTORY_PROCESS_PRIORITY", "VICTORY_FSR_PATH", "VICTORY_PIPELINE_WAIT_MS", "VICTORY_BVH_BUILDER",
             "VICTORY_TEXTURE_STAGE_MS",
+            "VICTORY_OUTPUT_RESOLUTION",
         };
 
         public static string Backend(Store s) { return s.Get("backend", "d3d12") == "vulkan" ? "vulkan" : "d3d12"; }
 
         public static bool SeriesS(Store s) { return s.Get("resolution", "1440") == "1080"; }
+
+        public static string LowOutput(Store s)
+        {
+            switch (s.Get("resolution", "1440"))
+            {
+                case "720": return "1280x720";
+                case "900": return "1600x900";
+                default: return null;
+            }
+        }
 
         public static readonly string CaptureDir = Path.Combine(Store.Dir, "captures");
 
@@ -609,6 +621,8 @@ namespace Foxhound
             foreach (string kv in Base) { int eq = kv.IndexOf('='); env[kv.Substring(0, eq)] = kv.Substring(eq + 1); }
             string res = s.Get("resolution", "1440");
             if (res == "1440") env["VICTORY_NATIVE_1440P"] = "1";
+            string lowOutput = LowOutput(s);
+            if (lowOutput != null) env["VICTORY_OUTPUT_RESOLUTION"] = lowOutput;
             string dlss = s.Get("dlss", "off");
             if (dlss != "off" && DlssUsable(s, card))
             {
@@ -625,7 +639,7 @@ namespace Foxhound
             }
             // The title's own FidelityFX upscaling at the chosen scale, when DLSS is not in use (no Streamline needed).
             string fsr = s.Get("fsr", "off");
-            if (!env.ContainsKey("VICTORY_DLSS") && (fsr == "quality" || fsr == "balanced" || fsr == "performance"))
+            if (lowOutput == null && !env.ContainsKey("VICTORY_DLSS") && (fsr == "quality" || fsr == "balanced" || fsr == "performance"))
             {
                 env["VICTORY_FSR_PATH"] = "1";
                 env["VICTORY_DLSS_MODE"] = fsr;
@@ -1008,7 +1022,8 @@ namespace Foxhound
             if (boxes.TryGetValue("dlss", out option)) option.Enabled = dlss;
             if (boxes.TryGetValue("framegen", out option))
                 option.Enabled = dlss && card.DlssFrameGen && store.Get("dlss", "off") != "off";
-            if (boxes.TryGetValue("fsr", out option)) option.Enabled = !(dlss && store.Get("dlss", "off") != "off");
+            if (boxes.TryGetValue("fsr", out option))
+                option.Enabled = Settings.LowOutput(store) == null && !(dlss && store.Get("dlss", "off") != "off");
             if (boxes.TryGetValue("build", out option)) option.Enabled = Settings.DiagThere();
             filling = false;
         }

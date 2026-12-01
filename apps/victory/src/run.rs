@@ -126,19 +126,28 @@ pub fn run(
     // FidelityFX path, which DLSS takes over (`native_1440p::prepare_upscaler`).
     let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
     let available = victory_hle::streamline::init(&asked);
+    let low_output = match std::env::var("VICTORY_OUTPUT_RESOLUTION").as_deref() {
+        Ok("1280x720") => Some((1280, 720)),
+        Ok("1600x900") => Some((1600, 900)),
+        Ok(value) => anyhow::bail!("unsupported VICTORY_OUTPUT_RESOLUTION {value:?}; use 1280x720 or 1600x900"),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => anyhow::bail!("could not read VICTORY_OUTPUT_RESOLUTION: {error}"),
+    };
     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
     // comparison, and on Series X what that path alone looks like.
     let fsr_path = std::env::var_os("VICTORY_FSR_PATH").is_some_and(|v| v == "1");
-    let upscaler = (available.dlss || available.framegen || fsr_path).then_some(asked.mode);
-    if fsr_path && !asked.any() {
+    // The title's FSR can only create a context for its shipping output.
+    // For smaller outputs, keep the temporal path when DLSS is unavailable.
+    let upscaler = (available.dlss || (low_output.is_none() && (available.framegen || fsr_path))).then_some(asked.mode);
+    if fsr_path && low_output.is_none() && !asked.any() {
         println!("upscaling      the title's own FidelityFX at the {} scale (VICTORY_FSR_PATH=1)", asked.mode.name());
     }
     if asked.any() {
         println!(
             "upscaling      DLSS {}, frame generation {}{}",
             if available.dlss { "on" } else if asked.dlss { "asked, not available" } else { "off" },
-            if available.framegen { "on" } else if asked.framegen { "asked, not available" } else { "off" },
+            if available.framegen && upscaler.is_some() { "on" } else if asked.framegen { "asked, not available" } else { "off" },
             upscaler.map(|m| format!(", scene at the {} scale ({})", m.name(), m.scale())).unwrap_or_default()
         );
     }
@@ -154,40 +163,43 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    // A 1440p output instead of the Series X's 4K one (`native_1440p`): the
-    // patched image goes to a folder of its own, beside the stock one.
-    let render_1080p = std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
+    // Custom Series X outputs are cached separately from the stock image.
+    let render_1080p = low_output.is_none() && std::env::var("VICTORY_RENDER_1080P").as_deref() == Ok("1");
     let native_1440p = render_1080p || std::env::var("VICTORY_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
+    let output = low_output.or_else(|| native_1440p.then_some((native_1440p::WIDTH, native_1440p::HEIGHT)));
+    let images = if let Some((width, height)) = output {
+        anyhow::ensure!(matches!(console, Console::SeriesX), "custom SDR output needs the Series X profile");
         if upscaler.is_some() && render_1080p {
             println!("display        VICTORY_RENDER_1080P is left out: VICTORY_DLSS_MODE sets the scene's size");
         }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none())
+        let scene = if render_1080p && upscaler.is_none() { (1920, 1080) } else { (width, height) };
+        native_1440p::prepare(&mut prepared, (width, height), scene)
             .map_err(|e| if victory_game::identify(&hash).is_some() { e } else { e.context(changed_copy(exe)) })?;
         // SAFETY: nothing else runs yet; the title and the display mode list
         // read these later.
         unsafe {
-            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{}x{}", native_1440p::WIDTH, native_1440p::HEIGHT));
-            std::env::set_var("VICTORY_NATIVE_1440P", "1");
+            std::env::set_var("VICTORY_DISPLAY_MODE", format!("{width}x{height}"));
+            if low_output.is_none() {
+                std::env::set_var("VICTORY_NATIVE_1440P", "1");
+            }
         }
         match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
             Some((mode, Ok(()))) => {
-                let [rw, rh] = mode.render_size([native_1440p::WIDTH, native_1440p::HEIGHT]);
+                let [rw, rh] = mode.render_size([width, height]);
                 println!(
-                    "display        {}x{} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
-                    native_1440p::WIDTH,
-                    native_1440p::HEIGHT,
+                    "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("images/native-1440p-upscaler-{}-sdr", mode.name()))?
+                cfg.cache_subdir(&format!("images/native-{height}p-upscaler-{}-sdr", mode.name()))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
-                println!("display        {}x{} SDR, scene {w}x{h}", native_1440p::WIDTH, native_1440p::HEIGHT);
-                cfg.cache_subdir(if render_1080p { "images/1080p-to-1440p-sdr" } else { "images/native-1440p-sdr" })?
+                let (w, h) = scene;
+                println!("display        {width}x{height} SDR, scene {w}x{h}");
+                let cache = if render_1080p { "images/1080p-to-1440p-sdr".to_owned() } else { format!("images/native-{height}p-sdr") };
+                cfg.cache_subdir(&cache)?
             }
         }
     } else if let Some(mode) = upscaler {
