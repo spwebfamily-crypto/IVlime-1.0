@@ -6,7 +6,7 @@
 
 **Windows x64** &nbsp; • &nbsp; **DirectX 12 / Vulkan** &nbsp; • &nbsp; **Pesquisa de shaders** &nbsp; • &nbsp; **RTX 4060**
 
-[🇧🇷 Português](#português) &nbsp; | &nbsp; [🇺🇸 English](#english) &nbsp; | &nbsp; [📊 Medições / Measurements](#medições-e-limitações) &nbsp; | &nbsp; [📖 Validação / Validation](docs/rtx4060-validation.md) &nbsp; | &nbsp; [🤝 Créditos / Credits](#créditos--credits)
+[🇧🇷 Português](#português) &nbsp; | &nbsp; [🇺🇸 English](#english) &nbsp; | &nbsp; [📥 Downloads](#downloads) &nbsp; | &nbsp; [📊 Medições / Measurements](#medições-e-limitações) &nbsp; | &nbsp; [📖 Validação / Validation](docs/rtx4060-validation.md) &nbsp; | &nbsp; [🤝 Créditos / Credits](#créditos--credits)
 
 </div>
 
@@ -59,6 +59,27 @@ As alterações da branch [`rtx4060-pipelines`](https://github.com/spwebfamily-c
 ### Requisitos e preparação
 
 Use Windows 64 bits, GPU e driver compatíveis, espaço para compilação e caches e uma cópia obtida legalmente dos arquivos do jogo. O projeto não distribui o executável nem os dados jogáveis. Para DLSS, são necessários hardware NVIDIA compatível e componentes Streamline instalados separadamente. Frame Generation depende também de GPU e configuração compatíveis; verifique os logs para confirmar a ativação real. Os requisitos variam conforme o recurso.
+
+<a id="downloads"></a>
+
+### 📥 Downloads e dependências / Downloads and dependencies
+
+| Arquivo ou ferramenta | Quando usar | Link oficial |
+| :--- | :--- | :--- |
+| **Código do IVlime** | Para compilar o launcher e o runtime; veja também as releases caso exista um pacote publicado. | [Repositório IVlime](https://github.com/spwebfamily-crypto/IVlime-1.0) · [Releases](https://github.com/spwebfamily-crypto/IVlime-1.0/releases) |
+| **Git para Windows** | Para clonar o repositório; alternativamente, baixe o código ZIP pelo GitHub. | [Git for Windows](https://git-scm.com/download/win) |
+| **Rust e Cargo** | Necessários para compilar `victory.exe`. O arquivo `rust-toolchain.toml` seleciona a versão do projeto. | [Instalar Rust com rustup](https://www.rust-lang.org/tools/install) |
+| **Visual Studio Build Tools e Windows SDK** | Para compilar o runtime no Windows; selecione **Desenvolvimento para desktop com C++** e o Windows SDK no instalador. | [Build Tools e instruções MSVC](https://learn.microsoft.com/en-us/cpp/overview/acquire-msvc) |
+| **Driver da GPU NVIDIA** | Para uma GPU NVIDIA; escolha a versão apropriada ao modelo e ao Windows. | [Drivers NVIDIA](https://www.nvidia.com/Download/index.aspx) |
+| **NVIDIA Streamline SDK** | Opcional, necessário para as opções NVIDIA DLSS e Frame Generation do IVlime. | [Downloads oficiais do Streamline](https://github.com/NVIDIA-RTX/Streamline/releases) |
+| **vkd3d-proton e DXVK** | Somente para o backend Vulkan; obtenha compilações x64 compatíveis e suas dependências. | [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton/releases) · [DXVK](https://github.com/doitsujin/dxvk/releases) |
+| **Cópia do jogo** | Necessária para executar; forneça seus próprios arquivos obtidos legalmente. | Não é distribuída pelo IVlime. |
+
+O launcher é compilado pelo compilador do .NET Framework incluído no Windows, conforme o script do projeto. O DirectX 12 usa o runtime do Windows; o Windows SDK é uma dependência **de compilação**, não um download separado exigido para toda execução.
+
+**DLSS / Frame Generation:** na página de releases do Streamline, baixe o ZIP da versão desejada, extraia o pacote e selecione no launcher, em **Avançado → NVIDIA Streamline**, a pasta x64 que contém `sl.interposer.dll` e os plugins correspondentes. A validação documentada usou o SDK 2.14.16; outras versões não estão necessariamente validadas. Os arquivos binários devem vir do ZIP da release, não apenas do download do código-fonte. A ativação efetiva depende de suporte e deve ser conferida nos logs.
+
+**Vulkan:** conforme o [guia de validação](docs/rtx4060-validation.md), coloque `d3d12.dll` e `d3d12core.dll` do vkd3d-proton e `dxgi.dll` do DXVK, todos x64 e com as dependências da compilação escolhida, em `vulkan-runtime` ao lado do launcher, ou selecione essa pasta pelo launcher. Algumas compilações podem precisar de DLLs adicionais, como `libunwind.dll`; use as dependências correspondentes à distribuição escolhida.
 
 Para compilar, instale Git, Rust com a toolchain fixada no repositório e as ferramentas C++ do Visual Studio. No PowerShell, na raiz do projeto:
 
@@ -136,6 +157,8 @@ Changes from the [`rtx4060-pipelines` branch](https://github.com/spwebfamily-cry
 ### Requirements and setup
 
 Use 64-bit Windows, a compatible GPU and driver, enough space for builds and caches, and a legally obtained copy of the game files. The project does not distribute the game executable or playable data. DLSS requires compatible NVIDIA hardware and separately installed Streamline components. Frame Generation also requires compatible hardware and settings; inspect logs to confirm actual activation. Requirements depend on the feature.
+
+The [downloads and dependencies table](#downloads) above links to the IVlime source and releases, Git, Rust, Microsoft C++ build tools, NVIDIA drivers, Streamline, vkd3d-proton, and DXVK. Git, Rust, C++ tools and the Windows SDK are for building; the game files must be supplied separately. DirectX 12 uses the Windows runtime. Streamline is optional for NVIDIA features; download the **release ZIP**, extract it, and select the x64 folder containing `sl.interposer.dll` and its matching plugins under **Advanced → NVIDIA Streamline**. Vulkan additionally requires compatible x64 vkd3d-proton and DXVK DLLs and their matching dependencies as described in the [validation guide](docs/rtx4060-validation.md). Check the logs to confirm feature activation.
 
 Install Git, Rust with the repository's pinned toolchain, and Visual Studio C++ build tools. From the repository root in PowerShell:
 
