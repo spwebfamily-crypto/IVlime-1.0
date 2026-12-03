@@ -10,6 +10,10 @@
 
 </div>
 
+**Projeto independente de [@spwebfamily-crypto](https://github.com/spwebfamily-crypto).** O IVlime usa bases de código aberto creditadas abaixo. A continuação do projeto está em [IVlime 2](https://github.com/spwebfamily-crypto/IVlime-2).
+
+**Independent project by [@spwebfamily-crypto](https://github.com/spwebfamily-crypto).** IVlime builds on the open-source projects credited below. Development continues in [IVlime 2](https://github.com/spwebfamily-crypto/IVlime-2).
+
 Na RTX 4060 desktop, o launcher oferece perfis DirectX 12 em **1080p Equilibrado**, **1080p Desempenho** e **1440p experimental**, com DLSS, geração de quadros 2× e prioridade Alta. Os perfis ainda estão em validação. Consulte o [roteiro e as medições](docs/rtx4060-validation.md).
 
 ![Execução do jogo pelo IVlime em uma cena de estacionamento](docs/gameplay-1080p.png)
